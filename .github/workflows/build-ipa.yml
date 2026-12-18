@@ -112,6 +112,19 @@ jobs:
           [ "${fail}" -eq 0 ] || { echo "::error::仓库里的源码和交付包不一致，先整包重新上传再跑"; exit 1; }
           echo "源码对齐：3 个文件都是这一版"
 
+      - name: 放开内置扩展位置白名单
+        run: |
+          set -euo pipefail
+          # 引擎的 validateBuiltInLocation() 只放行 resource://android/... 和
+          # resource://app/extensions/readerview/ 两个位置，千川扩展会被拒
+          # （面板里显示的就是 GeckoHandlerError 错误 1）。这里补一条我们的路径。
+          WEXT="${DIST}/bin/modules/GeckoViewWebExtension.sys.mjs"
+          [ -f "${WEXT}" ] || { echo "::error::找不到 ${WEXT}"; exit 1; }
+          python3 tools/trollstore/patch_builtin_whitelist.py "${WEXT}"
+          grep -q 'resource://app/extensions/qianchuan/' "${WEXT}" \
+            || { echo "::error::补丁没生效"; exit 1; }
+          grep -n 'resource://app/extensions/' "${WEXT}"
+
       - name: 腾磁盘
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
