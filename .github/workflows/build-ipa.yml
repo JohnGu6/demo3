@@ -196,6 +196,29 @@ jobs:
           [ "${DYLIB_N}" -ge 8 ] || { echo "::error::dylib 只有 ${DYLIB_N} 个，引擎二进制不完整"; exit 1; }
           [ "${RES_N}" -ge 2000 ] || { echo "::error::资源树只有 ${RES_N} 个文件（正常 2702），不完整"; exit 1; }
 
+      - name: 剔除会顶掉工具链的 Swift 并发库
+        run: |
+          set -euo pipefail
+          # 上游引擎包自带一份 libswift_Concurrency.dylib（他们用更新的 Xcode 编的），
+          # 落在 dist/bin 里。Reynard.xcconfig 的 LIBRARY_SEARCH_PATHS 把 dist/bin
+          # 排在工具链的 swift 目录前面，于是 -lswift_Concurrency 会绑到这份旧库上：
+          # 它只有 withCheckedThrowingContinuation(function:_:)，
+          # 没有 Xcode 16.4 会发出的 (isolation:function:_:) 重载 → 链接 undefined symbol。
+          # 它的 install_name 还是 @rpath/libswift_Concurrency.dylib，留着的话运行期
+          # 也会被塞进 App 顶掉系统那份。删掉，交给工具链。
+          if [ -f "${DIST}/bin/libswift_Concurrency.dylib" ]; then
+            rm -f "${DIST}/bin/libswift_Concurrency.dylib"
+            echo "已删除 dist/bin/libswift_Concurrency.dylib，Swift 并发库改由工具链提供"
+          else
+            echo "dist/bin 里没有 libswift_Concurrency.dylib，无需处理"
+          fi
+          if [ -e "${DIST}/bin/libswift_Concurrency.dylib" ]; then
+            echo "::error::删不掉，链接仍会绑到旧库"
+            exit 1
+          fi
+          echo "剩余 dylib: $(ls "${DIST}/bin"/*.dylib | wc -l | tr -d ' ') 个"
+          ls "${DIST}/bin"/*.dylib | xargs -n1 basename | tr '\n' ' '; echo
+
       - name: 校验头文件闭包
         run: |
           set -euo pipefail
