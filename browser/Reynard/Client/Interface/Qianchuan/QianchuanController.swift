@@ -281,7 +281,7 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
     var onLogsLoaded: (([QianchuanLogEntry], String?) -> Void)?
     var onCheck: (([QianchuanCheckRow], String?) -> Void)?
     var onCapture: ((String, Bool) -> Void)?
-    var onExport: ((String, String?) -> Void)?
+    var onExport: ((String?, String?) -> Void)?
 
     func loadLogs(for session: GeckoSession?) {
         guard let port = port(for: session) else {
