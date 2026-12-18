@@ -54,12 +54,6 @@ final class QianchuanPanelViewController: UIViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
-    deinit {
-        if controller.onUpdate != nil {
-            controller.onUpdate = nil
-        }
-    }
-
     // MARK: - 生命周期
 
     override func viewDidLoad() {

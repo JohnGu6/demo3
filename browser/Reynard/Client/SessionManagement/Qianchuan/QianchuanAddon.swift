@@ -8,6 +8,7 @@
 //
 
 import Foundation
+import GeckoView
 
 enum QianchuanAddon {
     static let extensionID = "qianchuan-helper@local"
