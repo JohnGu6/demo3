@@ -473,7 +473,7 @@ final class QianchuanPanelViewController: UIViewController {
     @objc private func batchStart() {
         let ids = selectedPlanIDs()
         guard !ids.isEmpty else { return }
-        confirmBatch(title: "开启 \(ids.count) 条计划", message: ids.joined(separator: "\n"), destructive: false) { [weak self] _ in
+        confirmBatch(title: "开启 \(ids.count) 条计划", message: ids.joined(separator: "\n"), destructive: false) { [weak self] in
             guard let self else { return }
             self.controller.setPlanState(for: self.session, ids: ids, pause: false)
             self.showToast("已提交开启，等回执…")
