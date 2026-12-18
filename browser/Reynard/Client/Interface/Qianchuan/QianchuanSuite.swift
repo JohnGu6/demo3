@@ -268,17 +268,18 @@ final class QianchuanWorkbenchViewController: QianchuanScreenViewController {
 
         let snapshot = controller.snapshot
         let stat = controller.dayStat
-        let spend = stat?.cost ?? snapshot.spend
-        let gmv = stat?.gmv ?? snapshot.gmv
+        // dayStat 可能没回来，退回按当前计划求和；两边都是可选，别做成非可选
+        let spendValue: Double? = stat?.cost ?? snapshot.spend
+        let gmvValue: Double? = stat?.gmv ?? snapshot.gmv
         let roi: Double? = {
-            guard let spend, spend > 0, let gmv else { return nil }
+            guard let spend = spendValue, spend > 0, let gmv = gmvValue else { return nil }
             return gmv / spend
         }()
 
         let metricsCard = QCCard()
         metricsStack = QCWidgets.metricRow([
-            QCMetricView(title: "今日消耗", value: QianchuanSnapshot.money(spend)),
-            QCMetricView(title: "净成交", value: QianchuanSnapshot.money(gmv)),
+            QCMetricView(title: "今日消耗", value: QianchuanSnapshot.money(spendValue)),
+            QCMetricView(title: "净成交", value: QianchuanSnapshot.money(gmvValue)),
             QCMetricView(title: "净成交 ROI", value: QianchuanSnapshot.ratio(roi)),
         ])
         metricsCard.add(
