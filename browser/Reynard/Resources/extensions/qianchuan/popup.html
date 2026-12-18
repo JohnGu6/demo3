@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>千川计划助手</title>
+  <link rel="stylesheet" href="ui.css" />
+</head>
+<body class="popup">
+  <div class="wrap">
+    <h1><span class="dot off" id="dot"></span>千川计划助手</h1>
+    <p class="sub" id="tabline">正在读取当前页面…</p>
+
+    <div class="card">
+      <div id="status" class="hint">准备中…</div>
+      <div class="row" style="margin-top:10px">
+        <div class="grow">
+          <label class="field" for="days">数据范围</label>
+          <select id="days">
+            <option value="1">今天</option>
+            <option value="7">近 7 天</option>
+            <option value="30">近 30 天</option>
+          </select>
+        </div>
+        <div class="grow">
+          <label class="field" for="bid">投放方式</label>
+          <select id="bid">
+            <option value="">全部</option>
+            <option value="0">控成本</option>
+            <option value="1">放量</option>
+          </select>
+        </div>
+      </div>
+      <div class="row" style="margin-top:10px">
+        <button class="primary grow" id="query">查询计划</button>
+        <button class="ghost" id="open">完整面板</button>
+      </div>
+      <div id="error" class="hint err" style="display:none"></div>
+    </div>
+
+    <div class="card" id="resultCard" style="display:none">
+      <div class="grid" id="summary"></div>
+      <div class="section-title"><span>Top 3（按消耗）</span><span class="hint" id="meta"></span></div>
+      <div id="list"></div>
+    </div>
+
+    <div class="card">
+      <ol class="steps">
+        <li>在千川后台登录，进入「全域推广」</li>
+        <li>点一下「计划」页签，助手自动抓取接口</li>
+        <li>回到这里点「查询计划」</li>
+      </ol>
+      <div class="row" style="margin-top:8px">
+        <button class="ghost grow" id="clear">清空捕获结果</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="core.js"></script>
+  <script src="ui.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

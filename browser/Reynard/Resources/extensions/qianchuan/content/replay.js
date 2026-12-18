@@ -1,0 +1,133 @@
+/* 千川计划助手 · 页面桥
+ * 1. 把 hook.js 注入页面主世界，偷看页面自己发出的 list-required 请求
+ * 2. 在页面里同源重放请求（cookie / Referer / 来源都是原装的）
+ */
+'use strict';
+
+(function () {
+  const api = typeof browser !== 'undefined' ? browser : chrome;
+  if (!api || !api.runtime || !api.runtime.onMessage) return;
+  if (window.__qcBridgeBound) return;
+  window.__qcBridgeBound = true;
+
+  /* ------------------------------------------------------------ 注入钩子 */
+
+  function injectHook() {
+    try {
+      const script = document.createElement('script');
+      script.src = api.runtime.getURL('content/hook.js');
+      script.async = false;
+      script.onload = function () {
+        script.remove();
+      };
+      script.onerror = function () {
+        script.remove();
+        // 页面 CSP 拦了外部脚本就退到内联注入，两条都失败也不影响 webRequest 那条路
+        injectInline();
+      };
+      const parent = document.head || document.documentElement;
+      if (parent) parent.appendChild(script);
+    } catch (error) {
+      /* 页面 CSP 拦掉也不致命，后台还有 webRequest 那条路 */
+    }
+  }
+
+  function injectInline() {
+    try {
+      fetch(api.runtime.getURL('content/hook.js'))
+        .then(function (response) { return response.text(); })
+        .then(function (code) {
+          var inline = document.createElement('script');
+          inline.textContent = code;
+          var parent = document.head || document.documentElement;
+          if (parent) parent.appendChild(inline);
+          inline.remove();
+        })
+        .catch(function () {});
+    } catch (error) {
+      /* ignore */
+    }
+  }
+
+  if (document.documentElement) {
+    injectHook();
+  } else {
+    document.addEventListener('DOMContentLoaded', injectHook, { once: true });
+  }
+
+  /* ------------------------------------------------------------ 捕获转发 */
+
+  window.addEventListener('message', function (event) {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (!data || data.__qcCapture !== true) return;
+    if (!data.url || !data.body) return;
+    try {
+      const sent = api.runtime.sendMessage({
+        type: 'captured',
+        url: String(data.url),
+        body: String(data.body),
+        headers: data.headers || null
+      });
+      if (sent && typeof sent.catch === 'function') sent.catch(function () {});
+    } catch (error) {
+      /* 后台暂时不在，下一次捕获会补上 */
+    }
+  }, false);
+
+  /* ------------------------------------------------------------ 请求重放 */
+
+  async function replay(msg) {
+    const headers = Object.assign({ 'content-type': 'application/json' }, msg.headers || {});
+    let response;
+    try {
+      response = await fetch(msg.url, {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: msg.body
+      });
+    } catch (error) {
+      return { ok: false, error: '请求发不出去：' + (error && error.message ? error.message : error) };
+    }
+
+    const text = await response.text();
+    let payload = null;
+    try {
+      payload = JSON.parse(text);
+    } catch (error) {
+      payload = null;
+    }
+    if (!payload) {
+      const hint = response.status === 401 || response.status === 403
+        ? '登录态过期了，重新扫码登录'
+        : '接口没返回 JSON（签名可能过期），刷新页面再点一次「计划」';
+      return {
+        ok: false,
+        error: 'HTTP ' + response.status + '：' + hint,
+        status: response.status,
+        sample: text.slice(0, 200)
+      };
+    }
+    if (payload.status_code != null && Number(payload.status_code) !== 0) {
+      const message = 'code=' + payload.status_code + (payload.message ? ' ' + payload.message : '');
+      return { ok: false, error: '接口报错 ' + message };
+    }
+    return { ok: true, status: response.status, data: payload.data || {} };
+  }
+
+  api.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
+    if (!msg || !msg.cmd) return undefined;
+    if (msg.cmd === 'ping') {
+      sendResponse({ ok: true, href: location.href, title: document.title });
+      return undefined;
+    }
+    if (msg.cmd === 'replay') {
+      replay(msg).then(sendResponse).catch(function (error) {
+        sendResponse({ ok: false, error: String(error) });
+      });
+      return true;
+    }
+    return undefined;
+  });
+})();

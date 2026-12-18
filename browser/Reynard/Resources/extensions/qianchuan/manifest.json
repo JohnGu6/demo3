@@ -1,0 +1,64 @@
+{
+  "manifest_version": 2,
+  "name": "千川计划助手",
+  "version": "0.3.0",
+  "description": "千川计划助手：Reynard 原生面板的抓接口/查询后端（无自带界面）。",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "qianchuan-helper@local",
+      "strict_min_version": "115.0",
+      "data_collection_permissions": {
+        "required": [
+          "none"
+        ]
+      }
+    }
+  },
+  "permissions": [
+    "tabs",
+    "storage",
+    "webRequest",
+    "webRequestBlocking",
+    "*://qianchuan.jinritemai.com/*",
+    "nativeMessaging"
+  ],
+  "background": {
+    "scripts": [
+      "core.js",
+      "background.js"
+    ],
+    "persistent": true
+  },
+  "browser_action": {
+    "default_title": "千川计划助手",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://qianchuan.jinritemai.com/*"
+      ],
+      "js": [
+        "content/replay.js",
+        "content/native.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    }
+  ],
+  "web_accessible_resources": [
+    "content/hook.js"
+  ],
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  }
+}

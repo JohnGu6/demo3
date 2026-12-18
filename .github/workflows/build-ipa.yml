@@ -1,0 +1,250 @@
+name: Build iOS IPA
+
+# 不编译 Gecko 引擎。
+#
+# 引擎二进制（XUL + dylib + 整套资源树）直接取上游 0.25.1 官方发布包里的成品，
+# 这里只跑 configure + `mach build export` 拿头文件（不编一行 C++），然后 xcodebuild。
+#
+#  首次运行：拉源码 + 打 521 个补丁 + 取引擎成品 + 生成头 + 编 App，约 45~60 分钟
+#  命中缓存：直接编 App，约 10~15 分钟
+#
+# 缓存 key = 引擎版本 + patches/tools 的内容指纹，改这两处以外的东西不会让缓存失效。
+#
+# 关于头文件：`mach build export` 不保证把每个目录的 EXPORTS 都装进 dist/include
+# （实测 xpcom/base 整块缺失）。所以 export 之后会跑 stage-headers.py，
+# 从 App 源码的实际 include 出发递归补齐依赖，补不上就当场报错，
+# 不会等到 xcodebuild 编到一半才炸。
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ENGINE_VERSION: "0.25.1"
+  ENGINE_URL: "https://github.com/minh-ton/reynard-browser/releases/download/0.25.1/Reynard-TrollStore.tipa"
+  FIREFOX_REPO: "https://github.com/mozilla-firefox/firefox"
+  FIREFOX_TAG: "FIREFOX_162_0_RELEASE"
+  DIST: "engine/firefox/obj-aarch64-apple-ios/dist"
+
+jobs:
+  build:
+    name: Engine headers + App + IPA
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
+    timeout-minutes: 120
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: 计算缓存指纹
+        id: fp
+        run: |
+          set -euo pipefail
+          FINGERPRINT="$(find patches tools/development -type f | sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-12)"
+          echo "key=prebuilt-engine-${ENGINE_VERSION}-${FINGERPRINT}-1.0" >> "$GITHUB_OUTPUT"
+          echo "指纹: $FINGERPRINT"
+
+      - name: 恢复引擎产物缓存
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            engine/firefox/obj-aarch64-apple-ios/dist
+            browser/Reynard/ThirdParty
+          key: ${{ steps.fp.outputs.key }}
+
+      - name: 腾磁盘
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          df -h /
+          sudo rm -rf /Library/Developer/CoreSimulator/Profiles/Runtimes/* 2>/dev/null || true
+          sudo rm -rf ~/Library/Developer/Xcode/DerivedData/* 2>/dev/null || true
+          df -h /
+
+      - name: 拉 Firefox 源码
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p engine
+          rm -rf engine/firefox
+          git clone --depth 1 --branch "$FIREFOX_TAG" "$FIREFOX_REPO" engine/firefox
+          git -C engine/firefox log -1 --format="%H %d"
+
+      - name: 打引擎补丁
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          chmod +x tools/development/*.sh
+          tools/development/apply-patches.sh
+
+      - name: 取上游引擎成品
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$DIST/bin"
+          curl -fL --retry 3 --retry-delay 5 -o /tmp/engine.tipa "$ENGINE_URL"
+          ls -lh /tmp/engine.tipa
+          rm -rf /tmp/tipa && mkdir -p /tmp/tipa
+          unzip -q /tmp/engine.tipa -d /tmp/tipa
+          FW="$(find /tmp/tipa -type d -path "*GeckoView.framework/Frameworks" | head -1)"
+          if [ -z "$FW" ]; then
+            echo "::error::发布包里没找到 GeckoView.framework/Frameworks"
+            find /tmp/tipa -maxdepth 4 -type d | head -30
+            exit 1
+          fi
+          echo "引擎目录: $FW"
+          rsync -a "$FW/" "$DIST/bin/"
+          echo "XUL: $(ls -lh "$DIST/bin/XUL" | awk '{print $5}')"
+          echo "dylib 数量: $(ls "$DIST/bin"/*.dylib | wc -l | tr -d ' ')"
+          du -sh "$DIST/bin"
+
+      - name: 编第三方依赖
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          chmod +x tools/development/*.sh
+          tools/development/build-deps.sh
+          ls -la browser/Reynard/ThirdParty/idevice browser/Reynard/ThirdParty/ZIPFoundation
+
+      - name: 生成头文件
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          chmod +x tools/development/*.sh
+          tools/development/build-headers.sh
+          test -d "$DIST/include" || { echo "::error::没生成 dist/include"; exit 1; }
+
+      - name: 检查产物
+        run: |
+          set -euo pipefail
+          missing=0
+          for f in "$DIST/include" "$DIST/bin/XUL" browser/Reynard/ThirdParty/idevice browser/Reynard/ThirdParty/ZIPFoundation; do
+            if [ -e "$f" ]; then echo "OK   $f"; else echo "缺!! $f"; missing=$((missing+1)); fi
+          done
+          echo "dist/include: $(find "$DIST/include" -type f | wc -l | tr -d ' ') 个文件"
+          echo "dylib: $(ls "$DIST/bin"/*.dylib 2>/dev/null | wc -l | tr -d ' ') 个"
+          [ "$missing" -eq 0 ]
+
+      - name: 校验头文件闭包
+        run: |
+          set -euo pipefail
+          # 不需要源码树，只检查 dist/include 是否已经满足 App 的全部 include
+          python3 tools/development/stage-headers.py --root "$PWD" --verify-only
+
+      - name: 语法预演
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          LOG=/tmp/preflight.log
+          : > "$LOG"
+          n=0
+          fail=0
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            n=$((n + 1))
+            if ! xcrun clang++ -fsyntax-only -x objective-c++ -std=gnu++17 \
+                 -isysroot "$SDK" -target arm64-apple-ios13.0 \
+                 -I "$PWD/$DIST/include" \
+                 -I "$PWD/browser/GeckoView" -I "$PWD/browser/GeckoView/Support" \
+                 -I "$PWD/browser/Reynard/ThirdParty" \
+                 "$f" >>"$LOG" 2>&1; then
+              fail=$((fail + 1))
+            fi
+          done < <(find browser/GeckoView -name "*.mm" -o -name "*.m" | sort)
+
+          echo "预演：$n 个文件，$fail 个报错"
+          # 只对"找不到头文件"判死：这类错误 xcodebuild 一定也过不去。
+          # 其它报错多半是预演参数和真实构建设置有差异，只作参考。
+          if grep -q "file not found" "$LOG"; then
+            echo "::error::预演发现缺失的头文件："
+            grep "file not found" "$LOG" | sort -u | head -20
+            exit 1
+          fi
+          if [ "$fail" -gt 0 ]; then
+            echo "::warning::预演有 $fail 个文件报错（非缺头），交给 xcodebuild 判定："
+            grep -E "error:" "$LOG" | sort -u | head -10 || true
+          fi
+
+      - name: 编 App（不签名）
+        run: |
+          set -euo pipefail
+          cd browser
+          if xcodebuild \
+               -project Reynard.xcodeproj \
+               -scheme Reynard \
+               -configuration Release \
+               -sdk iphoneos \
+               -derivedDataPath build \
+               ARCHS=arm64 \
+               ONLY_ACTIVE_ARCH=NO \
+               CODE_SIGNING_ALLOWED=NO \
+               CODE_SIGNING_REQUIRED=NO \
+               CODE_SIGN_IDENTITY="" \
+               build > /tmp/xcodebuild.log 2>&1; then
+            echo "构建成功"
+          else
+            echo "::error::构建失败"
+            grep -nE "error:|BUILD FAILED" /tmp/xcodebuild.log | sed 's|/Users/runner/work/[^ ]*/browser/||' | head -60 || true
+            echo "--- 日志尾部 ---"
+            tail -80 /tmp/xcodebuild.log
+            exit 1
+          fi
+
+      - name: 打包 ipa
+        run: |
+          set -euo pipefail
+          APP="$(find browser/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)"
+          [ -n "$APP" ] || { echo "::error::没找到 .app"; exit 1; }
+          echo "产物: $APP"
+          rm -rf /tmp/pkg && mkdir -p /tmp/pkg/Payload
+          cp -R "$APP" /tmp/pkg/Payload/
+          cd /tmp/pkg
+          zip -qry "$GITHUB_WORKSPACE/Reynard.ipa" Payload
+          ls -lh "$GITHUB_WORKSPACE/Reynard.ipa"
+          du -sh "$GITHUB_WORKSPACE/Reynard.ipa"
+
+      - name: 上传 ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Reynard-ipa
+          path: Reynard.ipa
+          if-no-files-found: error
+
+      - name: 判断引擎产物能否缓存
+        id: dist
+        if: always()
+        run: |
+          if [ -f "$DIST/bin/XUL" ] && [ -d "$DIST/include" ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ok=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 存引擎产物缓存
+        if: always() && steps.dist.outputs.ok == 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            engine/firefox/obj-aarch64-apple-ios/dist
+            browser/Reynard/ThirdParty
+          key: ${{ steps.fp.outputs.key }}
+
+      - name: 收尾
+        if: success()
+        run: echo "IPA 已产出"
+
+      - name: 失败也留日志
+        if: failure()
+        run: |
+          echo "失败步骤日志："
+          ls -la /tmp/*.log 2>/dev/null || true
+          tail -100 /tmp/xcodebuild.log 2>/dev/null || true
+          tail -50 /tmp/preflight.log 2>/dev/null || true

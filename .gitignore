@@ -1,0 +1,28 @@
+# macOS
+.DS_Store
+
+# VSCode
+.vscode
+
+# Xcode
+*.xcuserstate
+project.xcworkspace/
+xcuserdata/
+
+# AI agent stuff
+AGENTS.md
+.agents
+
+# Research stuff
+research/
+
+# Build artifacts
+dist/
+browser/Reynard/ThirdParty/idevice/libidevice_ffi.a
+browser/Reynard/ThirdParty/ZIPFoundation/libZIPFoundation.a
+browser/Reynard/ThirdParty/ZIPFoundation/ZIPFoundation.swiftmodule
+
+# 引擎源码与构建产物（CI 里 clone / 生成，不进仓库）
+engine/firefox/
+browser/build/
+Reynard.ipa
