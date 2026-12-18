@@ -88,7 +88,6 @@ jobs:
           # （会被旧版本覆盖回去）。所以恢复缓存之后，把这块的**受版本管理的文件**
           # 还原成仓库里的版本；构建产物是未跟踪文件，不受影响。
           BLUR="browser/Reynard/ThirdParty/BlurUIKit/UIKit/VariableBlurView.swift"
-          CTRL="browser/Reynard/Client/Interface/Qianchuan/QianchuanController.swift"
           echo "还原前 VariableBlurView.swift：$(wc -l < "${BLUR}" | tr -d ' ') 行"
           git checkout -- browser/Reynard/ThirdParty
           echo "还原后 VariableBlurView.swift：$(wc -l < "${BLUR}" | tr -d ' ') 行"
@@ -103,6 +102,7 @@ jobs:
           fail=0
           ADDON="browser/Reynard/Client/SessionManagement/Qianchuan/QianchuanAddon.swift"
           PANEL="browser/Reynard/Client/Interface/Qianchuan/QianchuanPanelViewController.swift"
+          CTRL="browser/Reynard/Client/Interface/Qianchuan/QianchuanController.swift"
           BLUR="browser/Reynard/ThirdParty/BlurUIKit/UIKit/VariableBlurView.swift"
 
           grep -q "^import GeckoView" "${ADDON}" || { echo "::error::${ADDON} 缺 import GeckoView（旧版）"; fail=1; }
