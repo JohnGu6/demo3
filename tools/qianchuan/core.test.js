@@ -272,4 +272,45 @@ ok('summarize / diagnose 正常', () => {
   assert.ok(diag.rows.some((r) => r.reason === '投放中但零消耗'));
 });
 
+// ---------- 余额 / 汇总（2026-12-18 从真实账户抓到的口径）
+ok('balanceUrl 带 aavid 和 gfversion', () => {
+  const url = QC.balanceUrl('1000000000000001');
+  assert.ok(url.indexOf('/ad/api/v1/account/finance/get-adv-balance') === 0);
+  assert.ok(url.indexOf('aavid=1000000000000001') > -1);
+  assert.ok(url.indexOf('gfversion=') > -1);
+});
+
+ok('parseBalance 按 1/100000 元换算', () => {
+  const payload = { data: { balanceInfos: { '1': { valid: '49209000' } } } };
+  assert.strictEqual(QC.parseBalance(payload), 492.09);
+  assert.strictEqual(QC.parseBalance({ data: {} }), null);
+});
+
+ok('statsRequest 默认查当天消耗', () => {
+  const req = QC.statsRequest('1000000000000001', {});
+  assert.ok(req.url.indexOf('/ad/api/data/v1/common/statQuery') === 0);
+  const body = JSON.parse(req.body);
+  assert.strictEqual(body.DataSetKey, 'home_cost_total_prom');
+  eqJson(body.Metrics, ['stat_cost']);
+  eqJson(body.Dimensions, []);
+  assert.ok(body.StartTime.indexOf('00:00:00') > 0);
+  assert.ok(body.EndTime.indexOf('23:59:59') > 0);
+  assert.strictEqual(body.Filters.Conditions[0].Values[0], '1000000000000001');
+});
+
+ok('parseStats 取 Totals 里的消耗/成交', () => {
+  const payload = {
+    data: {
+      StatsData: {
+        Totals: {
+          stat_cost: { Value: 0.22 },
+          total_pay_order_gmv_for_roi2: { Value: 1.5 }
+        }
+      }
+    }
+  };
+  eqJson(QC.parseStats(payload), { cost: 0.22, gmv: 1.5 });
+  eqJson(QC.parseStats({ data: {} }), { cost: null, gmv: null });
+});
+
 console.log('\n' + passed + ' 组用例全部通过');

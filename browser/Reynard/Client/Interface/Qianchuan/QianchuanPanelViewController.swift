@@ -26,6 +26,10 @@ final class QianchuanPanelViewController: UIViewController {
     private weak var session: GeckoSession?
     private let controller = QianchuanController.shared
 
+    /// 宿主要求「把网页调出来」时的回调（左上角「网页」）。
+    /// 面板本身是 App 主界面，浏览器是藏在它背后的能力，所以这里只发信号不自己 dismiss。
+    var onRequestWeb: (() -> Void)?
+
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
     private let headerContainer = UIView()
     private let headerStack = UIStackView()
@@ -109,7 +113,17 @@ final class QianchuanPanelViewController: UIViewController {
     // MARK: - 关闭 / 菜单
 
     @objc private func close() {
+        if let onRequestWeb {
+            onRequestWeb()
+            return
+        }
         dismiss(animated: true)
+    }
+
+    /// 宿主换了 tab 就把会话换过来（面板常驻，不重建）
+    func updateSession(_ session: GeckoSession?) {
+        self.session = session
+        controller.requestState(for: session)
     }
 
     @objc private func showMenu() {
@@ -633,7 +647,7 @@ final class QianchuanPanelViewController: UIViewController {
         let plans = visiblePlans()
         if plans.isEmpty {
             var hint = snapshot.plans.isEmpty
-                ? "还没数据：在千川页面登录好账户，回这里点「查询计划」就行（列表接口直连，不用先去点页面）。"
+                ? "还没数据：点左上角「网页」登录千川后回来点「查询计划」就行（列表接口直连，不用先去点页面）。"
                 : "没有符合条件的计划。"
             if !controller.isConnected(session) {
                 hint = "\(controller.extensionStatus)\n（面板和页面之间还没建立通道）\n\n" + hint

@@ -105,6 +105,7 @@ jobs:
           CTRL="browser/Reynard/Client/Interface/Qianchuan/QianchuanController.swift"
           BVC="browser/Reynard/Client/Interface/BrowserViewController.swift"
           PAGEACT="browser/Reynard/Client/Interface/BrowserViewController+PageActions.swift"
+          SUITE="browser/Reynard/Client/Interface/Qianchuan/QianchuanSuite.swift"
           BLUR="browser/Reynard/ThirdParty/BlurUIKit/UIKit/VariableBlurView.swift"
 
           grep -q "^import GeckoView" "${ADDON}" || { echo "::error::${ADDON} 缺 import GeckoView（旧版）"; fail=1; }
@@ -162,14 +163,34 @@ jobs:
           grep -q "needCanDeliveryVerticalImage=1" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 详情少了 needCanDeliveryVerticalImage"; fail=1; }
           # 1.4.0 起：改名千川管家 + 只突出千川（首屏直落千川、面板全屏、搜索/排序/批量）
           grep -q "APP_DISPLAY_NAME = 千川管家" "browser/Configuration/Reynard.xcconfig" || { echo "::error::应用名没改成千川管家"; fail=1; }
-          grep -q "didAutoOpenQianchuan" "${BVC}" || { echo "::error::${BVC} 没有启动自动进千川"; fail=1; }
+          grep -q "mountQianchuanPanel()" "${BVC}" || { echo "::error::${BVC} 没把管家面板装成主界面"; fail=1; }
           grep -q "qianchuanHomeURL" "${BVC}" || { echo "::error::${BVC} 首屏没落到千川"; fail=1; }
-          grep -q "modalPresentationStyle = .fullScreen" "${PAGEACT}" || { echo "::error::${PAGEACT} 面板不是全屏"; fail=1; }
+          grep -q "func mountQianchuanPanel" "${PAGEACT}" || { echo "::error::${PAGEACT} 缺管家主界面装载"; fail=1; }
+          grep -q "addChild(tabs)" "${PAGEACT}" || { echo "::error::${PAGEACT} 主界面不是子控制器（会露出浏览器）"; fail=1; }
+          grep -q "onRequestWeb" "${PANEL}" || { echo "::error::${PANEL} 没有「调出网页」回调"; fail=1; }
+          grep -q "qianchuanReturnButton" "${PAGEACT}" || { echo "::error::${PAGEACT} 网页模式没有回管家的悬浮按钮"; fail=1; }
+          grep -q "modalPresentationStyle = .fullScreen" "${PAGEACT}" && { echo "::error::${PAGEACT} 还留着全屏 modal（应该用子控制器）"; fail=1; }
           grep -q "千川管家" "${PANEL}" || { echo "::error::${PANEL} 标题不是千川管家"; fail=1; }
           grep -q "UISearchBar" "${PANEL}" || { echo "::error::${PANEL} 缺搜索"; fail=1; }
           grep -q "批量操作" "${PANEL}" || { echo "::error::${PANEL} 缺批量入口"; fail=1; }
           grep -q "batchDelete" "${PANEL}" || { echo "::error::${PANEL} 缺批量删除"; fail=1; }
           grep -q "trailingSwipeActionsConfigurationForRowAt" "${PANEL}" || { echo "::error::${PANEL} 缺左滑快捷操作"; fail=1; }
+          # 1.5.0：主界面改成五页签（工作台/计划/数据/监控/我的），余额与汇总走新接口
+          [ -f "${SUITE}" ] || { echo "::error::缺 ${SUITE}"; fail=1; }
+          grep -q "final class QianchuanTabController" "${SUITE}" || { echo "::error::${SUITE} 缺页签主壳"; fail=1; }
+          grep -q "QianchuanWorkbenchViewController" "${SUITE}" || { echo "::error::${SUITE} 缺工作台"; fail=1; }
+          grep -q "QianchuanStatsViewController" "${SUITE}" || { echo "::error::${SUITE} 缺数据页"; fail=1; }
+          grep -q "QianchuanMonitorViewController" "${SUITE}" || { echo "::error::${SUITE} 缺监控页"; fail=1; }
+          grep -q "QianchuanProfileViewController" "${SUITE}" || { echo "::error::${SUITE} 缺我的页"; fail=1; }
+          grep -q "deinit" "${SUITE}" && { echo "::error::${SUITE} 别用 deinit 碰 @MainActor 属性"; fail=1; }
+          grep -q "QianchuanTabController(session:" "${PAGEACT}" || { echo "::error::${PAGEACT} 主界面没换成页签壳"; fail=1; }
+          grep -q "function balanceUrl" "${EXT}/core.js" || { echo "::error::${EXT}/core.js 缺余额接口"; fail=1; }
+          grep -q "function statsRequest" "${EXT}/core.js" || { echo "::error::${EXT}/core.js 缺汇总查询"; fail=1; }
+          grep -q "home_cost_total_prom" "${EXT}/core.js" || { echo "::error::${EXT}/core.js 汇总数据集不对"; fail=1; }
+          grep -q "account:balance" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺余额路由"; fail=1; }
+          grep -q "stats:day" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺汇总路由"; fail=1; }
+          grep -q "balance: 'account:balance'" "${EXT}/content/native.js" || { echo "::error::${EXT}/content/native.js 缺余额转发"; fail=1; }
+          grep -q "func requestBalance" "${CTRL}" || { echo "::error::${CTRL} 缺余额请求"; fail=1; }
           grep -q "还没捕获到接口 · 先在千川页面点一次" "${CTRL}" && { echo "::error::${CTRL} 还在让用户先去点页面"; fail=1; }
           grep -q "ListAdsModules" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺按请求体认列表"; fail=1; }
           grep -q "cmd === 'reload'" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 缺 reload 兜底"; fail=1; }

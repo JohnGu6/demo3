@@ -594,6 +594,32 @@ async function setPlansState(tabId, aavid, ids, optType) {
   return { ok, text: (pause ? '暂停 ' : '开启 ') + ids.length + ' 条\n' + lines.join('\n') };
 }
 
+/** 账户可用余额（元）。 */
+async function fetchBalance(tabId, aavid) {
+  const payload = await fetchJson(tabId, QC.balanceUrl(aavid), 'GET');
+  log('info', 'balance', '账户余额 ' + QC.parseBalance(payload));
+  return QC.parseBalance(payload);
+}
+
+/** 一段时间的消耗 / 净成交汇总。成交指标个别账户不认，就退回只查消耗。 */
+async function fetchStats(tabId, aavid, start, end) {
+  const first = QC.statsRequest(aavid, {
+    start: start,
+    end: end,
+    metrics: ['stat_cost', 'total_pay_order_gmv_for_roi2']
+  });
+  try {
+    const payload = await fetchJson(tabId, first.url, 'POST', first.body);
+    return QC.parseStats(payload);
+  } catch (error) {
+    const fallback = QC.statsRequest(aavid, { start: start, end: end, metrics: ['stat_cost'] });
+    const payload = await fetchJson(tabId, fallback.url, 'POST', fallback.body);
+    const stats = QC.parseStats(payload);
+    stats.gmv = null;
+    return stats;
+  }
+}
+
 async function loadPlanLogs(tabId, aavid, id, days) {
   const params = QC.logQuery(id, aavid, days);
   const query = Object.keys(params).map((key) => encodeURIComponent(key) + '=' + encodeURIComponent(params[key])).join('&');
@@ -927,6 +953,22 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     currentTabAndAavid()
       .then(({ tab, aavid }) => setPlansState(tab.id, aavid, msg.ids || [], optType))
       .then((reply) => sendResponse({ ok: reply.ok, text: reply.text }))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'account:balance') {
+    currentTabAndAavid()
+      .then(({ tab, aavid }) => fetchBalance(tab.id, aavid))
+      .then((balance) => sendResponse({ ok: true, balance: balance }))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'stats:day') {
+    currentTabAndAavid()
+      .then(({ tab, aavid }) => fetchStats(tab.id, aavid, msg.start, msg.end))
+      .then((stats) => sendResponse({ ok: true, stats: stats }))
       .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
     return true;
   }
