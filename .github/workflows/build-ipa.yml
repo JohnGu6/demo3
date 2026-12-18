@@ -48,7 +48,7 @@ jobs:
         run: |
           set -euo pipefail
           FINGERPRINT="$(find patches tools/development -type f | sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-12)"
-          echo "key=prebuilt-engine-${ENGINE_VERSION}-${FINGERPRINT}-1.0" >> "$GITHUB_OUTPUT"
+          echo "key=prebuilt-engine-${ENGINE_VERSION}-${FINGERPRINT}-1.0.2" >> "$GITHUB_OUTPUT"
           echo "指纹: $FINGERPRINT"
 
       - name: 恢复引擎产物缓存
@@ -85,27 +85,6 @@ jobs:
           chmod +x tools/development/*.sh
           tools/development/apply-patches.sh
 
-      - name: 取上游引擎成品
-        if: steps.cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          mkdir -p "$DIST/bin"
-          curl -fL --retry 3 --retry-delay 5 -o /tmp/engine.tipa "$ENGINE_URL"
-          ls -lh /tmp/engine.tipa
-          rm -rf /tmp/tipa && mkdir -p /tmp/tipa
-          unzip -q /tmp/engine.tipa -d /tmp/tipa
-          FW="$(find /tmp/tipa -type d -path "*GeckoView.framework/Frameworks" | head -1)"
-          if [ -z "$FW" ]; then
-            echo "::error::发布包里没找到 GeckoView.framework/Frameworks"
-            find /tmp/tipa -maxdepth 4 -type d | head -30
-            exit 1
-          fi
-          echo "引擎目录: $FW"
-          rsync -a "$FW/" "$DIST/bin/"
-          echo "XUL: $(ls -lh "$DIST/bin/XUL" | awk '{print $5}')"
-          echo "dylib 数量: $(ls "$DIST/bin"/*.dylib | wc -l | tr -d ' ')"
-          du -sh "$DIST/bin"
-
       - name: 编第三方依赖
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -122,6 +101,61 @@ jobs:
           tools/development/build-headers.sh
           test -d "$DIST/include" || { echo "::error::没生成 dist/include"; exit 1; }
 
+      - name: 取上游引擎成品
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mkdir -p "$DIST/bin"
+          curl -fL --retry 3 --retry-delay 5 -o /tmp/engine.tipa "$ENGINE_URL"
+          ls -lh /tmp/engine.tipa
+          rm -rf /tmp/tipa && mkdir -p /tmp/tipa
+          unzip -q /tmp/engine.tipa -d /tmp/tipa
+
+          # 上游成品分两处，要合到同一个 dist/bin：
+          #   <app>/Frameworks/                        -> XUL(218M) + 12 个 *.dylib
+          #   <app>/Frameworks/GeckoView.framework/Frameworks/ -> res/chrome/defaults 资源树(52M)
+          APP="$(find /tmp/tipa -maxdepth 2 -type d -name "*.app" | head -1)"
+          if [ -z "$APP" ]; then
+            echo "::error::解包后没找到 .app"
+            find /tmp/tipa -maxdepth 3 -type d | head -20
+            exit 1
+          fi
+          APPFW="$APP/Frameworks"
+          RES="$APPFW/GeckoView.framework/Frameworks"
+          if [ ! -f "$APPFW/XUL" ]; then
+            echo "::error::$APPFW 里没有 XUL"
+            ls -la "$APPFW"
+            exit 1
+          fi
+          if [ ! -d "$RES" ]; then
+            echo "::error::没找到资源树 $RES"
+            find "$APPFW" -maxdepth 3 -type d | head -20
+            exit 1
+          fi
+
+          echo "资源树: $RES"
+          rsync -a "$RES/" "$DIST/bin/"
+          echo "二进制: $APPFW（排除 GeckoView.framework 本体，免得被 AddGecko.sh 嵌套拷贝）"
+          rsync -a --exclude "GeckoView.framework" "$APPFW/" "$DIST/bin/"
+
+          test -f "$DIST/bin/XUL" || { echo "::error::dist/bin 里没有 XUL"; exit 1; }
+          DYLIB_N="$(find "$DIST/bin" -maxdepth 1 -name "*.dylib" | wc -l | tr -d ' ')"
+          RES_N="$(find "$DIST/bin/res" -type f 2>/dev/null | wc -l | tr -d ' ')"
+          echo "XUL: $(du -h "$DIST/bin/XUL" | cut -f1)"
+          echo "dylib 数量: $DYLIB_N"
+          echo "res 文件数: $RES_N"
+          if [ "$DYLIB_N" -lt 8 ]; then
+            echo "::error::dylib 只有 $DYLIB_N 个，引擎产物不完整"
+            ls -la "$DIST/bin" | head -40
+            exit 1
+          fi
+          if [ "$RES_N" -lt 100 ]; then
+            echo "::error::资源树只拷到 $RES_N 个文件，明显不完整"
+            ls -la "$DIST/bin" | head -40
+            exit 1
+          fi
+          du -sh "$DIST/bin"
+
       - name: 检查产物
         run: |
           set -euo pipefail
@@ -130,8 +164,12 @@ jobs:
             if [ -e "$f" ]; then echo "OK   $f"; else echo "缺!! $f"; missing=$((missing+1)); fi
           done
           echo "dist/include: $(find "$DIST/include" -type f | wc -l | tr -d ' ') 个文件"
-          echo "dylib: $(ls "$DIST/bin"/*.dylib 2>/dev/null | wc -l | tr -d ' ') 个"
-          [ "$missing" -eq 0 ]
+          DYLIB_N="$(find "$DIST/bin" -maxdepth 1 -name "*.dylib" | wc -l | tr -d ' ')"
+          RES_N="$(find "$DIST/bin/res" -type f 2>/dev/null | wc -l | tr -d ' ')"
+          echo "dylib: $DYLIB_N 个 / res: $RES_N 个文件 / dist/bin 合计: $(du -sh "$DIST/bin" | cut -f1)"
+          [ "$missing" -eq 0 ] || { echo "::error::上面标 缺!! 的没生成"; exit 1; }
+          [ "$DYLIB_N" -ge 8 ] || { echo "::error::dylib 只有 $DYLIB_N 个，引擎二进制不完整"; exit 1; }
+          [ "$RES_N" -ge 100 ] || { echo "::error::资源树只有 $RES_N 个文件，不完整"; exit 1; }
 
       - name: 校验头文件闭包
         run: |

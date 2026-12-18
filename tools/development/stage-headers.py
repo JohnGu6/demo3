@@ -1,26 +1,19 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""把 App 编译需要的引擎头从源码树搬进 dist/include，并保证闭包闭合。
+"""头文件闭包补全 / 校验。
 
-为什么需要它
-------------
-`mach build export` 在免费 runner 上并不保证把每个目录的 EXPORTS 都装进
-dist/include。实测：报 "build successful"、产出 2723 个头，但 xpcom/base
-整块没有装进去（nsError.h、ErrorList.h 都在名单里，一个都没有），
-于是 xcodebuild 编到 WebRequestErrorBridge.mm 就报 'nsError.h' file not found。
-手工补一个、再撞下一个、再补一个，一轮一轮地试，是最差的解法。
+`mach build export` 不保证把每个目录的 EXPORTS 都装进 dist/include，而 App 的
+xcodebuild 只认 `-I $(GECKO_DIST)/include`，少一个头就 `file not found` 直接挂。
 
-这里的做法：从 App 源码的实际 #include 出发，递归解析依赖，dist/include
-里没有的就按源码树里的真实位置补进去（保留 include 语句里写的相对路径），
-直到闭包闭合。补不上的最后一次性全部列出来，不会一个个冒。
+做法：从 browser/ 全树源文件里的 #include / #import 出发递归展开，
+  dist/include 已有        -> 跳过
+  browser/ 自带的 .h       -> 就地解析（Xcode 自己会找），只继续追它的依赖
+  源码树里找得到           -> 按 include 里写的相对路径拷进 dist/include
+  有生成脚本               -> 现场生成（ErrorList.h 之类）
+  无路径的尖括号头查不到   -> 当系统头跳过（<version> / <excpt.h> 这种）
+  其它查不到              -> 一次性列全并 exit 1
 
-两种运行方式
-------------
-  stage-headers.py                 从源码树补全（需要 engine/firefox）
-  stage-headers.py --verify-only   只校验 dist/include 够不够（缓存命中时用，不需要源码树）
+--verify-only 只校验不拷贝，缓存命中时没有源码树也能跑。
 """
-
-from __future__ import annotations
 
 import argparse
 import os
@@ -31,7 +24,7 @@ import sys
 
 # ---------------------------------------------------------------- 系统头识别
 
-# 这些顶层目录名 / 框架名属于 iOS SDK，不需要从引擎源码里找
+# 这些顶层目录名 / 框架名属于 iOS SDK 或系统，不需要从引擎源码里找
 SYSTEM_PREFIXES = {
     "Foundation", "UIKit", "CoreFoundation", "CoreGraphics", "CoreText", "QuartzCore",
     "AVFoundation", "AVKit", "AudioToolbox", "MediaPlayer", "Security", "SystemConfiguration",
@@ -51,11 +44,14 @@ SYSTEM_PREFIXES = {
     "CoreTelephony", "CoreAudio", "CoreMIDI", "ExternalAccessory", "MultipeerConnectivity",
     "NetworkExtension", "NotificationCenter", "CoreData", "FamilyControls", "ManagedSettings",
     "ShazamKit", "SoundAnalysis", "TabularData", "CoreTransferable", "DataDetection",
-    "ExtensionKit", "JavaScriptCore", "WebKitLegacy", "ClassKit", "CoreGraphics",
+    "ExtensionKit", "JavaScriptCore", "WebKitLegacy", "ClassKit", "UIKitPlus",
+    # 其它平台的 C 库 / 第三方，源码里不分 #if 一律会被扫到
+    "android", "linux", "asm", "bits", "gtest", "gmock", "boost", "unicode", "openssl",
 }
 
-# 无路径的 C / POSIX 标准头
+# 无路径的 C / C++ / POSIX 标准头，以及 MSVC 专有头
 SYSTEM_HEADERS = {
+    # C / POSIX
     "stdio.h", "stdlib.h", "string.h", "strings.h", "math.h", "stdint.h", "stdbool.h",
     "stddef.h", "stdarg.h", "limits.h", "assert.h", "errno.h", "fcntl.h", "unistd.h",
     "time.h", "signal.h", "spawn.h", "pthread.h", "dlfcn.h", "uuid.h", "malloc.h",
@@ -66,10 +62,30 @@ SYSTEM_HEADERS = {
     "utime.h", "ftw.h", "monetary.h", "nl_types.h", "iconv.h", "langinfo.h", "aio.h",
     "mqueue.h", "paths.h", "vis.h", "xlocale.h", "block.h", "objc.h", "Availability.h",
     "TargetConditionals.h", "osavailability.h", "libkern.h", "mach.h", "crt_externs.h",
+    "memory.h", "cpuid.h", "nmmintrin.h",
+    # C++ 标准库（<version> 就来自 mfbt/Attributes.h）
+    "version", "type_traits", "utility", "memory", "string", "vector", "map", "set",
+    "unordered_map", "unordered_set", "algorithm", "array", "atomic", "bitset",
+    "cassert", "cctype", "cerrno", "cfenv", "cfloat", "cinttypes", "climits", "clocale",
+    "cmath", "complex", "csetjmp", "csignal", "cstdarg", "cstddef", "cstdint", "cstdio",
+    "cstdlib", "cstring", "ctime", "cwchar", "cwctype", "exception", "functional",
+    "initializer_list", "iterator", "limits", "list", "locale", "mutex", "new", "numeric",
+    "optional", "ostream", "istream", "iostream", "queue", "random", "ratio", "regex",
+    "sstream", "stack", "stdexcept", "string_view", "system_error", "thread",
+    "tuple", "typeindex", "typeinfo", "variant", "chrono", "condition_variable",
+    "codecvt", "any", "bit", "compare", "concepts", "coroutine", "execution", "filesystem",
+    "forward_list", "fstream", "future", "iomanip", "ios", "iosfwd", "scoped_allocator",
+    "shared_mutex", "span", "strstream", "syncstream", "valarray",
+    # Windows / MSVC（源码里的 Windows 分支，解析时不看 #if 会顺带扫到）
+    "excpt.h", "windows.h", "intrin.h", "process.h", "io.h", "tchar.h", "winnt.h",
+    "winbase.h", "sal.h", "vcruntime.h", "corecrt.h", "sysinfoapi.h",
+    "processthreadsapi.h", "winsock2.h", "ws2tcpip.h", "dbghelp.h", "psapi.h",
 }
 
 SOURCE_EXTS = {".h", ".hh", ".hpp", ".m", ".mm", ".c", ".cc", ".cpp", ".hxx", ".inc"}
-INCLUDE_RE = re.compile(r'^\s*#\s*(?:include|include_next|import)\s*[<"]([^">]+)[">]')
+
+# 第 1 组是 < 或 "，第 2 组是头文件名，第 3 组是行号（用于报错时指认谁引用的）
+INCLUDE_RE = re.compile(r'^\s*#\s*(?:include|include_next|import)\s*([<"])([^">]+)[">]')
 
 # 递归上限，防止意外把整个源码树拖进来
 MAX_VISIT = 4000
@@ -88,12 +104,13 @@ def is_system(name: str) -> bool:
 
 
 def parse_includes(path: str):
+    """产出 (头名, 是否尖括号, 行号)。"""
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
+            for lineno, line in enumerate(fh, 1):
                 m = INCLUDE_RE.match(line)
                 if m:
-                    yield m.group(1)
+                    yield m.group(2), m.group(1) == "<", lineno
     except OSError:
         return
 
@@ -114,7 +131,7 @@ class SourceIndex:
                     self.by_base.setdefault(fn, []).append(os.path.join(dirpath, fn))
 
     def resolve(self, name: str):
-        """按 include 里写的名字找源码文件；返回 (路径, 是否唯一) 或 (None, False)。"""
+        """按 include 里写的名字找源码文件；返回 (路径, 是否唯一)。"""
         exact = os.path.join(self.root, name)
         if os.path.isfile(exact):
             return exact, True
@@ -203,13 +220,15 @@ def main() -> int:
         return 1
 
     # ---- 收集种子：App 源码里的全部 include
-    seeds: list[tuple[str, str]] = []
+    seeds: list[tuple[str, bool, str]] = []
     src_files = 0
     for dirpath, fn in walk_sources():
         if os.path.splitext(fn)[1] in SOURCE_EXTS:
             src_files += 1
-            for inc in parse_includes(os.path.join(dirpath, fn)):
-                seeds.append((inc, os.path.join(dirpath, fn)))
+            full = os.path.join(dirpath, fn)
+            origin = os.path.relpath(full, os.path.join(root, "browser"))
+            for inc, angled, lineno in parse_includes(full):
+                seeds.append((inc, angled, f"{origin}:{lineno}"))
 
     # 仓库自带的头（browser/ 下的 .h）由 Xcode 就地解析，不需要搬进 dist/include。
     # 但它们的依赖要照常追，否则会漏掉它们引用的引擎头。
@@ -223,38 +242,47 @@ def main() -> int:
     present: set[str] = set()
     copied: list[tuple[str, str]] = []
     generated: list[tuple[str, str]] = []
+    skipped_sys: list[str] = []
     unresolved: list[tuple[str, str]] = []
     ambiguous: list[tuple[str, str, int]] = []
 
     seen: set[str] = set()
-    queue: list[str] = [name for name, _ in seeds]
+    queue: list[tuple[str, bool, str]] = list(seeds)
+
+    def push(inc, angled, parent_path, lineno):
+        queue.append((inc, angled, f"{os.path.basename(parent_path)}:{lineno}"))
 
     while queue:
         if len(seen) >= MAX_VISIT:
             print(f"::warning::解析超过 {MAX_VISIT} 个头，停止递归")
             break
-        name = queue.pop()
+        name, angled, origin = queue.pop()
         if name in seen or is_system(name):
             continue
         seen.add(name)
 
         local = local_map.get(os.path.basename(name))
         if local:
-            for inc in parse_includes(local):
-                if inc not in seen:
-                    queue.append(inc)
+            for inc, ia, ln in parse_includes(local):
+                push(inc, ia, local, ln)
             continue
 
         dst = os.path.join(dist_inc, name)
         if os.path.isfile(dst):
             present.add(name)
-            for inc in parse_includes(dst):
-                if inc not in seen:
-                    queue.append(inc)
+            for inc, ia, ln in parse_includes(dst):
+                push(inc, ia, dst, ln)
             continue
 
+        # 无路径的尖括号头：只可能是编译器 / SDK 自带的，
+        # 源码树里查不到属正常，不要当缺失报错。
+        bare_system = angled and "/" not in name
+
         if args.verify_only:
-            unresolved.append((name, "dist/include 里没有"))
+            if bare_system:
+                skipped_sys.append(name)
+            else:
+                unresolved.append((name, f"{origin} 引用，dist/include 里没有"))
             continue
 
         found, unique = index.resolve(name)
@@ -263,17 +291,18 @@ def main() -> int:
             shutil.copyfile(found, dst)
             copied.append((name, os.path.relpath(found, src_root)))
             if not unique:
-                ambiguous.append((name, os.path.relpath(found, src_root), len(index.by_base.get(os.path.basename(name), []))))
-            for inc in parse_includes(dst):
-                if inc not in seen:
-                    queue.append(inc)
+                ambiguous.append((name, os.path.relpath(found, src_root),
+                                  len(index.by_base.get(os.path.basename(name), []))))
+            for inc, ia, ln in parse_includes(dst):
+                push(inc, ia, dst, ln)
         elif generate(name, src_root, dist_inc):
             generated.append((name, GENERATORS[name][0]))
-            for inc in parse_includes(dst):
-                if inc not in seen:
-                    queue.append(inc)
+            for inc, ia, ln in parse_includes(dst):
+                push(inc, ia, dst, ln)
+        elif bare_system:
+            skipped_sys.append(name)
         else:
-            unresolved.append((name, "源码树里找不到，也没有生成脚本"))
+            unresolved.append((name, f"{origin} 引用，源码树里找不到，也没有生成脚本"))
 
     # ---- 报告
     mode = "校验" if args.verify_only else "补全"
@@ -289,9 +318,12 @@ def main() -> int:
         print(f"  现场生成             {len(generated)}")
         for name, via in generated:
             print(f"      {name:<48} <- {via}")
+    print(f"  当系统头跳过         {len(skipped_sys)}")
+    if skipped_sys:
+        print(f"      {' '.join(sorted(set(skipped_sys)))}")
     print(f"  未解析               {len(unresolved)}")
     for name, why in unresolved:
-        print(f"      {name:<48} {why}")
+        print(f"      {name:<40} {why}")
 
     if ambiguous:
         print("  同名头有多个候选（已按路径相似度选最像的那个）")
