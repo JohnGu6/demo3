@@ -185,14 +185,46 @@ jobs:
         run: |
           set -euo pipefail
           # mach build export 会现生成 dist/include/ErrorList.h，但这个文件
-          # 在 Actions 缓存里来回一趟会丢（实测：缓存命中后 dist/include 里就是没有），
-          # 于是仓库里放一份成品，每次构建都无条件铺回去。
-          mkdir -p "${DIST}/include"
+          # 在 Actions 缓存里来回一趟会丢，于是仓库里放一份成品，
+          # 每次构建都铺回去。缓存里取回的 dist/include 还可能是断链，
+          # 这里先勘查、再硬建、最后逐个确认落盘。
+          echo "=== 勘查 ==="
+          ls -ld engine engine/firefox 2>&1 || true
+          ls -ld "${DIST}" 2>&1 || true
+          ls -ld "${DIST}/include" 2>&1 || true
+          if [ -L "${DIST}/include" ]; then
+            echo "include 是符号链接，指向：$(readlink "${DIST}/include" 2>&1 || echo 取不到)"
+          fi
+          echo "dist 内文件数：$(find "${DIST}" -type f 2>/dev/null | wc -l | tr -d ' ')"
+          du -sh "${DIST}" 2>/dev/null || true
+
+          echo "=== 建目录 ==="
+          if [ -L "${DIST}/include" ] && [ ! -e "${DIST}/include" ]; then
+            echo "断链，删掉重建"
+            rm -f "${DIST}/include"
+          fi
+          mkdir -p "${DIST}/include" 2>&1 || true
+          if [ ! -d "${DIST}/include" ]; then
+            echo "::error::${DIST}/include 建不出来，${DIST} 现场如下"
+            ls -la "${DIST}" 2>&1 | head -30 || true
+            exit 1
+          fi
+
+          echo "=== 铺回 ==="
+          n=0
           for f in tools/prebuilt/*.h; do
-            [ -e "${f}" ] || continue
-            cp "${f}" "${DIST}/include/$(basename "${f}")"
-            echo "铺回 $(basename "${f}")（$(wc -l < "${f}" | tr -d ' ') 行）"
+            [ -f "${f}" ] || continue
+            dest="${DIST}/include/$(basename "${f}")"
+            cp -f "${f}" "${dest}"
+            [ -s "${dest}" ] || { echo "::error::铺回后是空的：${dest}"; exit 1; }
+            echo "铺回 $(basename "${f}")，$(wc -l < "${f}" | tr -d ' ') 行"
+            n=$((n+1))
           done
+          if [ "${n}" -eq 0 ]; then
+            echo "::error::tools/prebuilt 里一个头都没有"
+            exit 1
+          fi
+          echo "dist/include 现在 $(find "${DIST}/include" -type f | wc -l | tr -d ' ') 个头文件"
           ls -l "${DIST}/include/ErrorList.h"
 
       - name: 检查产物
