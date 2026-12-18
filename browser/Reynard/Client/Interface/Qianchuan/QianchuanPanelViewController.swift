@@ -453,7 +453,7 @@ final class QianchuanPanelViewController: UIViewController {
         let plans = onlyRunning ? snapshot.plans.filter { $0.isRunning } : snapshot.plans
         if plans.isEmpty {
             var hint = snapshot.plans.isEmpty
-                ? "还没数据：在千川「计划」页点一次「计划」按钮，抓一次接口，再回点「查询计划」。"
+                ? "还没数据：在千川页面登录好账户，回这里点「查询计划」就行（列表接口直连，不用先去点页面）。"
                 : "没有投放中的计划。"
             if !controller.isConnected(session) {
                 hint = "\(controller.extensionStatus)\n（面板和页面之间还没建立通道）\n\n" + hint

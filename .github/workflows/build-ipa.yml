@@ -88,6 +88,7 @@ jobs:
           # （会被旧版本覆盖回去）。所以恢复缓存之后，把这块的**受版本管理的文件**
           # 还原成仓库里的版本；构建产物是未跟踪文件，不受影响。
           BLUR="browser/Reynard/ThirdParty/BlurUIKit/UIKit/VariableBlurView.swift"
+          CTRL="browser/Reynard/Client/Interface/Qianchuan/QianchuanController.swift"
           echo "还原前 VariableBlurView.swift：$(wc -l < "${BLUR}" | tr -d ' ') 行"
           git checkout -- browser/Reynard/ThirdParty
           echo "还原后 VariableBlurView.swift：$(wc -l < "${BLUR}" | tr -d ' ') 行"
@@ -141,6 +142,18 @@ jobs:
           grep -q "pause: 'plan:pause'" "${EXT}/content/native.js" || { echo "::error::${EXT}/content/native.js 缺 pause 转发"; fail=1; }
           grep -q "setPlanState" "${DETAIL}" || { echo "::error::${DETAIL} 缺启停入口"; fail=1; }
           grep -q "暂停投放" "${DETAIL}" || { echo "::error::${DETAIL} 缺暂停行"; fail=1; }
+          # 1.2.2 起：没捕获到签名时自动刷新页面重抓，别让用户自己点页面
+          grep -q "async function recapture" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺自动重抓"; fail=1; }
+          # 1.3.0 起：列表请求自己造，捕获只当兜底
+          grep -q "recapture" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺自动重抓兜底"; fail=1; }
+          grep -q "function listRequest" "${EXT}/core.js" || { echo "::error::${EXT}/core.js 缺自己拼列表请求"; fail=1; }
+          grep -q "snapPageSize" "${EXT}/core.js" || { echo "::error::${EXT}/core.js 缺 pageSize 合法值兜底"; fail=1; }
+          grep -q "overall_roi_promotion_list_for_product_v2" "${EXT}/core.js" || { echo "::error::${EXT}/core.js 列表 DataSetKey 不对"; fail=1; }
+          grep -q "QC.listRequest" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 查询没走直连"; fail=1; }
+          grep -q "还没捕获到接口 · 先在千川页面点一次" "${CTRL}" && { echo "::error::${CTRL} 还在让用户先去点页面"; fail=1; }
+          grep -q "ListAdsModules" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺按请求体认列表"; fail=1; }
+          grep -q "cmd === 'reload'" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 缺 reload 兜底"; fail=1; }
+
           # 1.2.1 起：原生面板 UI 照千川 App（白卡片 + 顶部开关 + 三列指标）
           STYLE="browser/Reynard/Client/Interface/Qianchuan/QianchuanStyle.swift"
           CELL="browser/Reynard/Client/Interface/Qianchuan/QianchuanPlanCell.swift"

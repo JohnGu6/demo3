@@ -6,6 +6,58 @@
   'use strict';
 
   var LIST_MARK = 'list-required';
+  var LIST_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-required';
+  var LIST_GFVERSION = '1.0.1.2102';
+  /* 平台只认这四个值，其它值直接回 {"status_code":3001,"message":"pageSize is invalid."}。 */
+  var LIST_PAGE_SIZES = [10, 20, 50, 100];
+
+  function snapPageSize(value) {
+    var want = Number(value);
+    if (!want || want <= 0) return 100;
+    var pick = LIST_PAGE_SIZES[0];
+    for (var i = 0; i < LIST_PAGE_SIZES.length; i++) {
+      if (LIST_PAGE_SIZES[i] <= want) pick = LIST_PAGE_SIZES[i];
+    }
+    return pick;
+  }
+
+  /**
+   * 不依赖捕获：按网页端自己的口径造一页列表请求。
+   * 2026-12-18 在真实页面上直接同源 POST 验证过 —— 不需要 a_bogus / msToken / verifyFp，
+   * 也不需要页面先发过一次请求（老版本要抓签名，这就是「还没捕获到接口」的根）。
+   * 返回 { url, body }，body 是 JSON 字符串。
+   */
+  function listRequest(aavid, opts) {
+    opts = opts || {};
+    var account = String(aavid || '').replace(/[^0-9]/g, '');
+    if (!account) throw new Error('缺少账户 ID（aavid）：先在千川打开某个账户的计划页');
+    var filter = {
+      AdlabScene: 0,
+      MarGoal: 1,
+      IsOverallRoi: 0,
+      DataTimeRange: dataRange(opts.days || 1),
+      UniPromShopFilter: { UniPromShopView: 1 }
+    };
+    if (opts.bidType === 0 || opts.bidType === 1) filter.SmartBidType = opts.bidType;
+    var body = {
+      _origin_ajax_: 1,
+      UseNewChain: true,
+      Params: {
+        AdFilter: filter,
+        Metrics: ['stat_cost_for_roi2', 'total_pay_order_gmv_for_roi2'],
+        NeedRequestOptional: true,
+        OrderBy: { Type: 2, Field: 'stat_cost_for_roi2' },
+        ListAdsModules: [10, 7, 8, 38, 4, 20],
+        SophonxDataSetKey: 'overall_roi_promotion_list_for_product_v2',
+        PageParams: { Page: Math.max(1, Number(opts.page) || 1), PageSize: snapPageSize(opts.pageSize) }
+      },
+      aavid: account
+    };
+    return {
+      url: LIST_PATH + '?aavid=' + encodeURIComponent(account) + '&gfversion=' + LIST_GFVERSION,
+      body: JSON.stringify(body)
+    };
+  }
 
   function pad2(n) {
     return n < 10 ? '0' + n : '' + n;
@@ -559,6 +611,10 @@
 
   root.QC = {
     LIST_MARK: LIST_MARK,
+    LIST_PATH: LIST_PATH,
+    LIST_PAGE_SIZES: LIST_PAGE_SIZES,
+    snapPageSize: snapPageSize,
+    listRequest: listRequest,
     PATHS: PATHS,
     BATCH_ROI_MAX: BATCH_ROI_MAX,
     BUDGET_SCALE: BUDGET_SCALE,

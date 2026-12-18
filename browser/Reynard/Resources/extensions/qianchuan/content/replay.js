@@ -169,6 +169,12 @@
       sendResponse({ ok: true, href: location.href, title: document.title });
       return undefined;
     }
+    if (msg.cmd === 'reload') {
+      sendResponse({ ok: true });
+      location.reload();
+      return true;
+    }
+
     if (msg.cmd === 'fetch') {
       rawRequest(msg).then(sendResponse).catch(function (error) {
         sendResponse({ ok: false, http: 0, text: '', error: String(error) });

@@ -28,6 +28,45 @@ function ok(name, fn) {
 
 console.log('core.js');
 
+// ---------- 1.3.0：不靠捕获，自己造列表请求（2026-12-18 真机页面实测可直接发）
+ok('listRequest 拼出网页端认的列表请求', () => {
+  const req = QC.listRequest('1234567890', { page: 2, pageSize: 100, days: 1, bidType: 1 });
+  assert.ok(req.url.indexOf('/ad/api/pmc/v1/uni-promotion/ad/list-required') === 0, req.url);
+  assert.ok(req.url.indexOf('aavid=1234567890') > 0, req.url);
+  assert.ok(req.url.indexOf('gfversion=1.0.1.2102') > 0, req.url);
+  const body = JSON.parse(req.body);
+  assert.strictEqual(body._origin_ajax_, 1);
+  assert.strictEqual(body.UseNewChain, true);
+  assert.strictEqual(body.aavid, '1234567890');
+  assert.strictEqual(body.Params.PageParams.Page, 2);
+  assert.strictEqual(body.Params.PageParams.PageSize, 100);
+  assert.strictEqual(body.Params.AdFilter.SmartBidType, 1);
+  assert.strictEqual(body.Params.AdFilter.MarGoal, 1);
+  assert.strictEqual(body.Params.SophonxDataSetKey, 'overall_roi_promotion_list_for_product_v2');
+  eqJson(body.Params.ListAdsModules, [10, 7, 8, 38, 4, 20]);
+  eqJson(body.Params.Metrics, ['stat_cost_for_roi2', 'total_pay_order_gmv_for_roi2']);
+  assert.ok(body.Params.AdFilter.DataTimeRange.StartTime && body.Params.AdFilter.DataTimeRange.EndTime);
+});
+
+ok('listRequest 不传 bidType 就不带 SmartBidType（全部）', () => {
+  const body = JSON.parse(QC.listRequest('1234567890', { days: 7 }).body);
+  assert.strictEqual(body.Params.AdFilter.SmartBidType, undefined);
+});
+
+ok('listRequest 没有 aavid 直接拒绝', () => {
+  assert.throws(() => QC.listRequest('', {}), /aavid|账户 ID/);
+});
+
+ok('snapPageSize 只放行 10/20/50/100', () => {
+  assert.strictEqual(QC.snapPageSize(100), 100);
+  assert.strictEqual(QC.snapPageSize(50), 50);
+  assert.strictEqual(QC.snapPageSize(37), 20);
+  assert.strictEqual(QC.snapPageSize(5), 10);
+  assert.strictEqual(QC.snapPageSize(999), 100);
+  assert.strictEqual(QC.snapPageSize(0), 100);
+  assert.strictEqual(QC.snapPageSize(undefined), 100);
+});
+
 // ---------- 列表查询（原有逻辑，防回归）
 ok('buildBody 删掉 HavingFilter / DiscardTotalNum', () => {
   const raw = JSON.stringify({

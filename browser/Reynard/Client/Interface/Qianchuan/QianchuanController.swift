@@ -71,7 +71,9 @@ struct QianchuanSnapshot {
     var loadedCount = 0
 
     var captureText: String {
-        guard hasCapture, let capturedAt else { return "还没捕获到接口 · 先在千川页面点一次「计划」" }
+        // 1.3.0 起列表接口自己造请求，不依赖页面先发过一次，这里只报最近一次查询/捕获的时间
+        if let updatedAt, hasCapture { return "接口直连 · 上次查询 " + QianchuanSnapshot.clock.string(from: updatedAt) }
+        guard hasCapture, let capturedAt else { return "接口直连 · 点「查询计划」即可，不用先去点页面" }
         return "接口已捕获 · " + QianchuanSnapshot.clock.string(from: capturedAt)
     }
 

@@ -31,6 +31,7 @@ const browser = {
   },
   tabs: {
     query: async () => [{ id: 7, url: ORIGIN_URL, active: true }],
+    reload: async () => { if (browser.__onReload) browser.__onReload(); },
     sendMessage: async (tabId, msg) => {
       pageRequests.push(msg);
       return fakePage(msg);
@@ -115,6 +116,7 @@ function fakePage(msg) {
       ok: true,
       http: 200,
       json: { status_code: 0, data: { adInfos: [{ id: '7001', name: '测试计划' }], pagination: { totalNum: 1 } } },
+      data: { adInfos: [{ id: '7001', name: '测试计划' }], pagination: { totalNum: 1 } },
       text: '{}'
     };
   }
@@ -123,10 +125,11 @@ function fakePage(msg) {
       ok: true,
       http: 200,
       json: { status_code: 0, data: { logs: [{ createTime: '2026-12-18 10:00:00', contentTitle: '修改ROI目标', contentLog: ['ROI 2→2.5'] }] } },
+      data: { logs: [{ createTime: '2026-12-18 10:00:00', contentTitle: '修改ROI目标', contentLog: ['ROI 2→2.5'] }] },
       text: '{}'
     };
   }
-  return { ok: true, http: 200, json: { status_code: 0, data: {} }, text: '{}' };
+  return { ok: true, http: 200, json: { status_code: 0, data: {} }, data: {}, text: '{}' };
 }
 
 const sandbox = { console, browser, setTimeout, clearTimeout, URLSearchParams, TextDecoder, Promise };
@@ -283,6 +286,70 @@ function ok(name) {
   const tplPaths = await send({ type: 'api:list' });
   assert.ok(tplPaths.items.some((it) => it.path.indexOf('material/list-required') >= 0), '它应该进模板池');
   ok('签名认路：只有 ad/list-required 才算计划列表');
+
+  // 1.3.0：没捕获也不用刷新页面 —— 直接照网页端口径自己拼一页请求
+  vm.runInContext('capture = null;', sandbox);
+  delete storage['qc.capture'];
+  storage['qc.apis'] = [];
+  vm.runInContext('apiCache = null;', sandbox);
+  const LIST_BODY = JSON.stringify({
+    Params: {
+      ListAdsModules: [10, 7, 8],
+      PageParams: { Page: 1, PageSize: 1 },
+      AdFilter: { MarGoal: 1 },
+      Metrics: ['stat_cost_for_roi2']
+    }
+  });
+  let reloaded = 0;
+  browser.__onReload = () => {
+    reloaded++;
+    storage['qc.capture'] = {
+      url: 'https://qianchuan.jinritemai.com/ad/api/pmc/v1/uni-promotion/ad/list-required?aavid=1234567890&msToken=x',
+      body: LIST_BODY,
+      method: 'POST',
+      at: Date.now(),
+      tabId: 7
+    };
+  };
+  const direct = await send({ type: 'query', options: { days: 1 } });
+  assert.strictEqual(direct.ok, true, JSON.stringify(direct));
+  assert.ok(direct.result.plans.length >= 1, '直连就应该查到计划');
+  assert.strictEqual(reloaded, 0, '直连不该去刷新页面');
+  const directReq = pageRequests.filter((r) => String(r.url || '').includes('list-required') && r.cmd === 'fetch').pop();
+  const directBody = JSON.parse(directReq.body);
+  assert.strictEqual(directBody.Params.PageParams.PageSize, 100, '默认一页 100 条');
+  assert.deepStrictEqual(Array.from(directBody.Params.ListAdsModules), [10, 7, 8, 38, 4, 20]);
+  assert.strictEqual(directBody.Params.SophonxDataSetKey, 'overall_roi_promotion_list_for_product_v2');
+  assert.strictEqual(directBody.aavid, '1234567890');
+  assert.ok(directReq.url.includes('gfversion='), '列表 URL 要带 gfversion');
+  ok('查询：没捕获也直连列表接口，不刷新页面');
+
+  // 直连真挂了（登录态过期等）才退回页面捕获的口径
+  vm.runInContext('capture = null;', sandbox);
+  delete storage['qc.capture'];
+  storage['qc.apis'] = [];
+  vm.runInContext('apiCache = null;', sandbox);
+  let rejectOnce = true;
+  const originalFakePage = browser.tabs.sendMessage;
+  browser.tabs.sendMessage = async (tabId, msg) => {
+    if (rejectOnce && String(msg.url || '').includes('list-required') && msg.cmd === 'fetch') {
+      rejectOnce = false;
+      return { ok: false, http: 401, text: '', error: '登录态过期了，重新扫码登录' };
+    }
+    return originalFakePage(tabId, msg);
+  };
+  const fallback = await send({ type: 'query', options: { days: 1 } });
+  assert.strictEqual(fallback.ok, true, JSON.stringify(fallback));
+  assert.ok(fallback.result.plans.length >= 1, '退回捕获口径也要查得到');
+  assert.ok(reloaded >= 1, '退回捕获时页面被刷新重抓过一次');
+  browser.tabs.sendMessage = originalFakePage;
+  ok('查询：直连失败才退回页面捕获口径');
+
+  // 路径变了但 body 带 ListAdsModules，也要认成计划列表
+  vm.runInContext('capture = null;', sandbox);
+  await send({ type: 'captured', url: '/ad/api/pmc/v9/uni-promotion/ad/list?aavid=1234567890', body: LIST_BODY, method: 'POST' });
+  assert.strictEqual(vm.runInContext('capture !== null', sandbox), true, 'body 特征应该兜底认列表');
+  ok('签名认路：路径改名后靠 ListAdsModules 兜底');
 
   // 模板池满了先淘汰余额/通知这类无关接口，改数据的必须留
   const trim = vm.runInContext(`

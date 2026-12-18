@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "千川计划助手",
-  "version": "0.5.0",
+  "version": "0.7.0",
   "description": "千川计划助手：Reynard 原生面板的抓接口/查询/改参数后端（无自带界面）。",
   "browser_specific_settings": {
     "gecko": {

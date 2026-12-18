@@ -145,8 +145,13 @@ function pathOf(url) {
   return String(url || '').split('?')[0];
 }
 
-function isPlanList(url) {
-  return pathOf(url) === PLAN_LIST_PATH;
+function isPlanList(url, body) {
+  const path = pathOf(url);
+  if (path === PLAN_LIST_PATH) return true;
+  // 标准投放的列表（/ad/list-required）也是计划列表，但 material/list-required 不是
+  if (/\/ad\/list-required$/.test(path) && path.indexOf('/material/') < 0) return true;
+  // 路径以后要是再改，就按请求体的特征认：计划列表一定带 ListAdsModules
+  return !!(body && String(body).indexOf('ListAdsModules') >= 0);
 }
 
 async function loadApis() {
@@ -157,13 +162,14 @@ async function loadApis() {
 }
 
 async function rememberApi(url, body, method) {
-  if (!body || body.length > 20000) return;
+  const payload = body == null ? '' : String(body);
+  if (payload.length > 20000) return;
   const path = pathOf(url);
   const verb = String(method || 'POST').toUpperCase();
   const list = await loadApis();
   const index = list.findIndex((entry) => entry.path === path && (entry.method || 'POST') === verb);
   if (index >= 0) list.splice(index, 1);
-  list.unshift({ path, url, body, method: verb, at: Date.now() });
+  list.unshift({ path, url, body: payload, method: verb, at: Date.now() });
   trimApis(list);
   apiCache = list;
   await api.storage.local.set({ [K_APIS]: list });
@@ -192,11 +198,9 @@ let pendingHeaders = null;
 api.webRequest.onBeforeRequest.addListener(
   (details) => {
     const body = decodeBody(details.requestBody);
-    if (!body) return undefined;
-    if (details.url.includes('/ad/api/')) {
-      rememberApi(details.url, body, details.method);
-    }
-    if (!isPlanList(details.url)) return undefined;
+    if (!String(details.url).includes('/ad/api/')) return undefined;
+    rememberApi(details.url, body, details.method);
+    if (!isPlanList(details.url, body)) return undefined;
     const changed = !capture || capture.url !== details.url || capture.body !== body;
     capture = {
       url: details.url,
@@ -275,34 +279,102 @@ async function replayPage(tabId, url, body) {
 // 最后才退回旧捕获（老版本可能存成了 material/list-required，自检会把这种错报出来）。
 async function planListSource() {
   const cap = await cachedCapture();
-  if (cap && isPlanList(cap.url)) return cap;
+  if (cap && isPlanList(cap.url, cap.body)) return cap;
   const list = await loadApis();
   const tpl = list.find((item) => item.path === PLAN_LIST_PATH && item.url && item.body);
   if (tpl) return { url: tpl.url, body: tpl.body, at: tpl.at, from: 'template' };
   return cap;
 }
 
+function wait(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 让页面把列表请求重新发一次（先刷新，宿主不支持就换 URL 重开）。 */
+async function reloadTab(tab) {
+  try {
+    if (api.tabs.reload) {
+      await api.tabs.reload(tab.id);
+      return;
+    }
+  } catch (error) {
+    log('warn', 'capture', '刷新页面失败：' + errorText(error));
+  }
+  try {
+    if (api.tabs.update && tab.url) {
+      await api.tabs.update(tab.id, { url: tab.url });
+      return;
+    }
+  } catch (error) {
+    log('warn', 'capture', '重开页面失败：' + errorText(error));
+  }
+  try {
+    await api.tabs.sendMessage(tab.id, { cmd: 'reload' });
+  } catch (error) {
+    log('warn', 'capture', '页面没接住 reload：' + errorText(error));
+  }
+}
+
+/**
+ * 没捕获 / 签名过期时不要让用户自己去点页面：
+ * 刷新一次，等页面把带签名的列表请求重新发出来。
+ */
+async function recapture(tab, reason) {
+  log('warn', 'capture', (reason || '没有现成的列表请求') + ' → 自动刷新页面重抓');
+  capture = null;
+  await api.storage.local.remove(K_CAPTURE);
+  await reloadTab(tab);
+  for (let i = 0; i < 40; i++) {
+    await wait(500);
+    const cap = await cachedCapture();
+    if (cap && isPlanList(cap.url, cap.body)) {
+      log('info', 'capture', '刷新后抓到列表请求（' + String(cap.body || '').length + ' 字节）');
+      return cap;
+    }
+  }
+  throw new Error('自动刷新后还是没抓到列表请求：手动点浏览器刷新按钮，等计划列表出来再点「查询计划」');
+}
+
 async function runQuery(options) {
   if (running) throw new Error('正在查询中');
-  const cap = await planListSource();
-  if (!cap) {
-    throw new Error('还没捕获到计划接口：在千川页面点一下「计划」或「全域推广」，再点查询');
-  }
+  // 只要千川页面开着、登录着，账户 ID 就能从地址栏拿到；列表请求自己造，
+  // 不再等页面先发过一次列表请求（老版本卡在这里，面板才一直「还没捕获到接口」）
   const tab = await findTab();
+  const account = String(options.aavid || '').replace(/[^0-9]/g, '') || (function () {
+    const hit = /[?&]aavid=(\d+)/.exec(tab.url || '');
+    return hit ? hit[1] : '';
+  })();
+  if (!account) throw new Error('没拿到账户 ID：先在千川打开某个账户的计划页（地址栏要带 aavid）');
+  const aavid = account;
   running = true;
   progress = { page: 0, count: 0, totalNum: null };
   post({ type: 'progress', progress }, tab.id);
 
+  const days = options.days || 1;
+  const bidType = options.bidType === 0 || options.bidType === 1 ? options.bidType : null;
+  const pageSize = QC.snapPageSize(options.pageSize || PAGE_SIZE);
+  let direct = true;
+  let source = null;
+
   try {
     const pages = [];
     for (let page = 1; page <= MAX_PAGES; page++) {
-      const body = QC.buildBody(cap.body, {
-        page,
-        pageSize: options.pageSize || PAGE_SIZE,
-        days: options.days,
-        bidType: options.bidType
-      });
-      const data = await replayPage(tab.id, cap.url, body);
+      let data;
+      if (direct) {
+        const req = QC.listRequest(aavid, { page, pageSize, days, bidType });
+        try {
+          const payload = await fetchJson(tab.id, req.url, 'POST', req.body);
+          data = payload.data || {};
+        } catch (error) {
+          log('warn', 'query', '直连列表接口没通，退回页面捕获的口径：' + errorText(error));
+          direct = false;
+          source = (await planListSource()) || (await recapture(tab, '直连没通，改抓页面签名'));
+        }
+      }
+      if (!direct) {
+        const body = QC.buildBody(source.body, { page, pageSize, days, bidType });
+        data = await replayPage(tab.id, source.url, body);
+      }
       pages.push(data);
       log('debug', 'query', '第 ' + page + ' 页返回 ' + (Array.isArray(data.adInfos) ? data.adInfos.length : 0) + ' 条');
       const infos = Array.isArray(data.adInfos) ? data.adInfos : [];
@@ -313,7 +385,7 @@ async function runQuery(options) {
       };
       post({ type: 'progress', progress }, tab.id);
       if (infos.length === 0) break;
-      if (infos.length < (options.pageSize || PAGE_SIZE)) break;
+      if (infos.length < pageSize) break;
     }
 
     const merged = QC.parsePages(pages);
@@ -323,9 +395,9 @@ async function runQuery(options) {
     const diagnosis = QC.diagnose(merged.plans, { targetRoi });
     const result = {
       at: Date.now(),
-      aavid: options.aavid || '',
-      days: options.days || 1,
-      bidType: options.bidType === 0 || options.bidType === 1 ? options.bidType : null,
+      aavid,
+      days,
+      bidType,
       pages: pages.length,
       totalNum: merged.totalNum,
       plans: merged.plans,
@@ -653,34 +725,34 @@ async function runCheck(tabId, aavid) {
 
   const source = await planListSource();
   const cap = source && isPlanList(source.url) ? source : null;
-  if (!cap) {
-    push(
-      'capture',
-      '计划列表签名',
-      false,
-      source
-        ? '捕获到的不是计划列表接口（' + pathOf(source.url) + '），到千川点一次「计划」让它重发'
-        : '还没捕获到 list-required：先在千川点开「计划」列表'
-    );
-  } else {
-    push(
-      'capture',
-      '计划列表签名',
-      true,
-      (source.from === 'template' ? '模板池里的签名 · ' : '已捕获 · ') + new Date(cap.at).toLocaleTimeString(),
-      0
-    );
-  }
+  // 1.3.0 起列表接口自己造请求，有没有捕获到页面请求都不影响查询，这行只当参考信息
+  push(
+    'capture',
+    '页面请求捕获',
+    true,
+    cap
+      ? (source.from === 'template' ? '模板池里的签名 · ' : '已捕获 · ') + new Date(cap.at).toLocaleTimeString() + '（可选，不影响查询）'
+      : '没捕获，也不需要：1.3.0 直连列表接口',
+    0
+  );
 
   let planId = await firstPlanId();
 
   await timed('list', '计划列表请求', async () => {
-    if (!cap) throw new Error('没有签名模板，发不出去');
-    const body = QC.buildBody(cap.body, { page: 1, pageSize: 1, days: 1, bidType: null });
-    const data = await replayPage(tabId, cap.url, body);
+    const req = QC.listRequest(aavid, { page: 1, pageSize: 10, days: 1, bidType: null });
+    let data;
+    try {
+      const payload = await fetchJson(tabId, req.url, 'POST', req.body);
+      data = payload.data || {};
+    } catch (error) {
+      if (!cap) throw error;
+      const body = QC.buildBody(cap.body, { page: 1, pageSize: 10, days: 1, bidType: null });
+      data = await replayPage(tabId, cap.url, body);
+    }
     const infos = Array.isArray(data.adInfos) ? data.adInfos : [];
     if (!planId && infos.length) planId = String(infos[0].id || '');
-    return 'HTTP 200 · 返回 ' + infos.length + ' 条';
+    const total = data.pagination ? Number(data.pagination.totalNum) || 0 : 0;
+    return 'HTTP 200 · 本页 ' + infos.length + ' 条 · 共 ' + total + ' 条';
   });
 
   await timed('detail', '计划详情', async () => {
@@ -749,7 +821,7 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // 页面钩子抓到的请求（content script 转过来的），和 webRequest 那条路互为备份
   if (msg.type === 'captured') {
     if (!msg.url || !msg.body) return undefined;
-    if (!isPlanList(msg.url)) {
+    if (!isPlanList(msg.url, msg.body)) {
       // 不是计划列表，但也是 /ad/api/ 的签名请求 → 存成模板，接口控制台能重放
       if (String(msg.url).includes('/ad/api/')) {
         rememberApi(String(msg.url), String(msg.body), msg.method);
