@@ -23,6 +23,34 @@
     }
   }
 
+  // 写操作 / 详情 / 模板：统一走 {action, args} → 回 {type:"reply", action, ok, data, error}
+  const ROUTES = {
+    detail: 'plan:detail',
+    logs: 'plan:logs',
+    roi: 'plan:roi',
+    update: 'plan:update',
+    delete: 'plan:delete',
+    apiList: 'api:list',
+    apiRun: 'api:run'
+  };
+
+  function forward(msg) {
+    const type = ROUTES[msg.action];
+    if (!type) return;
+    const payload = Object.assign({ type }, msg.args || {});
+    api.runtime.sendMessage(payload).then(function (reply) {
+      send({
+        type: 'reply',
+        action: msg.action,
+        ok: !!(reply && reply.ok),
+        data: reply || null,
+        error: (reply && reply.error) || ''
+      });
+    }).catch(function (error) {
+      send({ type: 'reply', action: msg.action, ok: false, error: String((error && error.message) || error) });
+    });
+  }
+
   function connect() {
     if (port) return port;
     try {
@@ -56,6 +84,10 @@
         }).catch(function (error) {
           send({ type: 'query', ok: false, error: String((error && error.message) || error) });
         });
+        return;
+      }
+      if (ROUTES[msg.action]) {
+        forward(msg);
       }
     });
     port.onDisconnect.addListener(function () {

@@ -284,8 +284,257 @@
     return text;
   }
 
+  /* ------------------------------------------------------------ 写操作
+   * 下面这些接口口径都来自网页端自己的请求，直接同源 fetch 就能用（不需要自己造签名）：
+   *   GET  /ad/api/creation/v1/ad/ad-detail-plus?adid=&aavid=        计划详情
+   *   POST /ad/api/pmc/v1/uni-promotion/ad/update_uni_promotion_roi  批量 ROI（≤10 条）
+   *   POST /ad/api/creation/v1/ad/update?aavid=                      改预算/名称/ROI（必须整包）
+   *   POST /ad/api/pmc/v1/batch_update_operation                     批量启停/删除
+   *   GET  /ad/api/pmc/v1/ad/get_opt_log                             操作日志
+   */
+
+  var PATHS = {
+    detail: '/ad/api/creation/v1/ad/ad-detail-plus',
+    update: '/ad/api/creation/v1/ad/update',
+    roi: '/ad/api/pmc/v1/uni-promotion/ad/update_uni_promotion_roi',
+    batch: '/ad/api/pmc/v1/batch_update_operation',
+    logs: '/ad/api/pmc/v1/ad/get_opt_log'
+  };
+
+  var BATCH_ROI_MAX = 10;
+  var BUDGET_SCALE = 100000;
+  var MIN_BUDGET_DELTA = 100;
+  var OPT_DELETE = 3;
+
+  /** 预算：页面用 1/100000 元的整数串，300 元 → "30000000"。 */
+  function budgetRaw(yuan) {
+    var amount = num(yuan);
+    if (amount === null || amount < 0) throw new Error('预算不是有效数字：' + yuan);
+    return String(Math.round(amount * BUDGET_SCALE));
+  }
+
+  function budgetYuan(raw) {
+    var amount = num(raw);
+    if (amount === null) return null;
+    return amount / BUDGET_SCALE;
+  }
+
+  /** 批量改 ROI：一次最多 10 条（平台硬限制，超了整批 3001 不写入）。 */
+  function roiBody(updates) {
+    var list = [];
+    var seen = Object.create(null);
+    (updates || []).forEach(function (item) {
+      var id = String((item && item.id) || '').trim();
+      var value = num(item && item.roi);
+      if (!id) throw new Error('改 ROI：计划 ID 为空');
+      if (value === null || value <= 0) throw new Error('改 ROI：目标必须是大于 0 的数字（' + id + '）');
+      if (seen[id]) throw new Error('改 ROI：同一批里计划重复（' + id + '）');
+      seen[id] = true;
+      list.push({ value: value, ID: id });
+    });
+    if (!list.length) throw new Error('改 ROI：没有要改的计划');
+    if (list.length > BATCH_ROI_MAX) {
+      throw new Error('改 ROI：一次最多 ' + BATCH_ROI_MAX + ' 条，当前 ' + list.length + ' 条');
+    }
+    return { ForceAsync: false, OptType: 25, UpdateRoi2Infos: list };
+  }
+
+  function creativeList(detail) {
+    var rows = detail && detail.createMultiProductsCreative;
+    return Array.isArray(rows) ? rows : [];
+  }
+
+  /** 详情里绑定的抖音号（更新接口必须原样带回，否则 3001）。 */
+  function boundUserId(detail) {
+    var rows = creativeList(detail);
+    for (var i = 0; i < rows.length; i++) {
+      var info = rows[i] && rows[i].createCreativeInfo;
+      var setting = info && info.creativeSetting;
+      var value = setting && setting.iesCoreUserId;
+      if (value) return String(value);
+    }
+    return '';
+  }
+
+  /**
+   * 改预算 / 名称 / ROI 要提交完整 payload（只带片段会 3001），
+   * 所以先读详情，再把详情原样拼回去，只改目标字段。
+   */
+  function buildUpdateBody(detail, changes) {
+    changes = changes || {};
+    if (!detail || typeof detail !== 'object') throw new Error('计划详情为空，改不了');
+    var id = String(detail.id || '');
+    var orderId = String(detail.orderId || '');
+    if (!id || !orderId) throw new Error('计划详情缺 id/orderId，拒绝提交');
+    var creatives = creativeList(detail);
+    if (!creatives.length) throw new Error('计划详情缺 createMultiProductsCreative，拒绝提交');
+    var bound = boundUserId(detail);
+    if (!bound) throw new Error('计划详情缺 iesCoreUserId，拒绝提交');
+    var productIds = [];
+    creatives.forEach(function (item) {
+      if (item && item.productId) productIds.push(String(item.productId));
+    });
+    if (!productIds.length) throw new Error('计划详情没有商品 ID，拒绝提交');
+
+    var currentRoi = num(detail.ecpRoi2Goal);
+    var targetRoi = changes.roi === undefined || changes.roi === null ? currentRoi : num(changes.roi);
+    if (targetRoi === null || targetRoi <= 0) throw new Error('计划没有 ROI 目标，没法提交');
+
+    var currentRaw = detail.budget === undefined || detail.budget === null ? '' : String(detail.budget);
+    var targetRaw = currentRaw;
+    if (changes.budget !== undefined && changes.budget !== null) {
+      var want = num(changes.budget);
+      if (want === null || want <= 0) throw new Error('预算必须是大于 0 的数字（元）');
+      if (currentRaw) {
+        var now = budgetYuan(currentRaw);
+        if (now !== null && Math.abs(want - now) < MIN_BUDGET_DELTA) {
+          throw new Error('预算单次调整不能小于 ' + MIN_BUDGET_DELTA + ' 元（当前 ' + money(now) + ' 元，目标 ' + money(want) + ' 元）');
+        }
+      }
+      targetRaw = budgetRaw(want);
+    }
+    if (!targetRaw) throw new Error('计划详情没有预算，拒绝提交');
+
+    var name = detail.name === undefined || detail.name === null ? '' : String(detail.name);
+    if (changes.name !== undefined && changes.name !== null) {
+      name = String(changes.name).trim();
+      if (!name) throw new Error('计划名称不能为空');
+    }
+
+    var auto = detail.autoManageCmd && typeof detail.autoManageCmd === 'object' ? detail.autoManageCmd : {};
+    var tags = {};
+    productIds.forEach(function (pid) { tags[pid] = [17, 1]; });
+
+    var updateInfo = {
+      deepExternalAction: detail.deepExternalAction,
+      overallROICostItems: [],
+      ecpRoi2Goal: Number(targetRoi),
+      budget: String(targetRaw),
+      scheduleType: detail.scheduleType,
+      QCPXMode: detail.qcpxMode,
+      uniPromDeleteAllMaterials: false,
+      enableAigcCreative: !!auto.enableAigcCreative,
+      enableStarCreative: !!auto.enableStarCreative
+    };
+
+    return {
+      adId: id,
+      orderId: orderId,
+      boundUserID: bound,
+      adName: name,
+      orderInfo: {
+        creativeSetting: { iesCoreUserId: bound },
+        productChannelMap: {},
+        productTagsMap: tags,
+        adUpdateInfo: updateInfo,
+        createMultiProductsCreative: JSON.parse(JSON.stringify(creatives))
+      }
+    };
+  }
+
+  /** 批量操作：optType 3 = 删除（网页「更多 → 删除」抓到的口径）。 */
+  function batchOperationBody(ids, optType) {
+    var objects = [];
+    var seen = Object.create(null);
+    (ids || []).forEach(function (id) {
+      var text = String(id || '').trim();
+      if (!text || seen[text]) return;
+      seen[text] = true;
+      objects.push({ objectID: text, type: 1 });
+    });
+    if (!objects.length) throw new Error('没有选中计划');
+    return { objects: objects, optType: optType === undefined ? OPT_DELETE : optType };
+  }
+
+  function logQuery(id, aavid, days, pageSize) {
+    var range = dataRange(days || 1);
+    return {
+      objectID: String(id || ''),
+      startTime: range.StartTime,
+      endTime: range.EndTime,
+      currentPage: '1',
+      pageSize: String(pageSize || 100),
+      type: '1',
+      aavid: String(aavid || '')
+    };
+  }
+
+  /** 详情归一化：面板只认这一层字段，页面改结构也只改这里。 */
+  function parseDetail(detail) {
+    if (!detail || typeof detail !== 'object') throw new Error('详情接口没返回对象');
+    var rows = creativeList(detail);
+    var products = [];
+    rows.forEach(function (item) {
+      if (!item || typeof item !== 'object') return;
+      products.push({
+        id: String(item.productId || ''),
+        creativeType: num(item.createCreativeInfo && item.createCreativeInfo.creativeType)
+      });
+    });
+    return {
+      id: String(detail.id || ''),
+      name: String(detail.name || '未命名计划'),
+      status: String(detail.adDeliveryName || detail.status || '未知'),
+      kind: kindOf(detail.adDeliveryName || detail.status),
+      budget: budgetYuan(detail.budget),
+      roiTarget: num(detail.ecpRoi2Goal),
+      scheduleType: detail.scheduleType === undefined ? null : num(detail.scheduleType),
+      startTime: detail.startTime ? String(detail.startTime) : '',
+      endTime: detail.endTime ? String(detail.endTime) : '',
+      smartBidType: num(detail.smartBidType),
+      createTime: detail.createTime ? String(detail.createTime) : '',
+      products: products,
+      creativeCount: rows.length,
+      aigc: !!(detail.autoManageCmd && detail.autoManageCmd.enableAigcCreative),
+      star: !!(detail.autoManageCmd && detail.autoManageCmd.enableStarCreative)
+    };
+  }
+
+  function logRows(payload) {
+    var rows = payload && payload.logs;
+    if (!Array.isArray(rows)) return [];
+    return rows.map(function (item) {
+      var content = item && item.contentLog;
+      var lines = [];
+      if (Array.isArray(content)) lines = content.map(String);
+      else if (content) lines = [String(content)];
+      return {
+        time: item && item.createTime ? String(item.createTime) : '',
+        title: item && item.contentTitle ? String(item.contentTitle) : '',
+        detail: lines.join('；')
+      };
+    });
+  }
+
+  /** 模板重放：把上一次抓到的请求体里的旧计划 ID 全部换成新的。 */
+  function substituteIds(bodyText, oldIds, newId) {
+    var text = String(bodyText || '');
+    if (!newId) return text;
+    var olds = Array.isArray(oldIds) ? oldIds : [oldIds];
+    olds.forEach(function (old) {
+      var from = String(old || '').trim();
+      if (!from) return;
+      text = text.split(from).join(String(newId));
+    });
+    return text;
+  }
+
   root.QC = {
     LIST_MARK: LIST_MARK,
+    PATHS: PATHS,
+    BATCH_ROI_MAX: BATCH_ROI_MAX,
+    BUDGET_SCALE: BUDGET_SCALE,
+    MIN_BUDGET_DELTA: MIN_BUDGET_DELTA,
+    OPT_DELETE: OPT_DELETE,
+    budgetRaw: budgetRaw,
+    budgetYuan: budgetYuan,
+    roiBody: roiBody,
+    buildUpdateBody: buildUpdateBody,
+    batchOperationBody: batchOperationBody,
+    logQuery: logQuery,
+    parseDetail: parseDetail,
+    logRows: logRows,
+    substituteIds: substituteIds,
     buildBody: buildBody,
     dataRange: dataRange,
     parsePages: parsePages,

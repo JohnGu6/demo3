@@ -9,11 +9,15 @@
   window.__qcHookInstalled = true;
 
   var MARK = 'list-required';
+  var API_MARK = '/ad/api/';
 
-  function send(url, body, headers) {
+  function send(url, body, headers, method) {
     try {
-      if (!url || String(url).indexOf(MARK) < 0) return;
-      if (!body) return;
+      var text = String(url || '');
+      if (!text || !body) return;
+      var isList = text.indexOf(MARK) >= 0;
+      var isApi = text.indexOf(API_MARK) >= 0;
+      if (!isList && !isApi) return;
       var picked = null;
       if (headers) {
         picked = {};
@@ -35,7 +39,14 @@
           });
         }
       }
-      window.postMessage({ __qcCapture: true, url: String(url), body: String(body), headers: picked }, '*');
+      window.postMessage({
+        __qcCapture: true,
+        url: text,
+        body: String(body),
+        headers: picked,
+        method: String(method || (isList ? 'POST' : 'POST')).toUpperCase(),
+        kind: isList ? 'list' : 'api'
+      }, '*');
     } catch (e) {
       /* 钩子永远不能影响页面本身 */
     }
@@ -50,10 +61,10 @@
           var options = init || {};
           var method = String(options.method || (input && input.method) || 'GET').toUpperCase();
           if (typeof options.body === 'string') {
-            send(url, options.body, options.headers);
+            send(url, options.body, options.headers, method);
           } else if (method === 'POST' && input && typeof input.clone === 'function') {
             input.clone().text().then(function (text) {
-              send(url, text, options.headers);
+              send(url, text, options.headers, method);
             }).catch(function () {});
           }
         }
@@ -69,6 +80,7 @@
   XMLHttpRequest.prototype.open = function (method, url) {
     try {
       this.__qcUrl = url;
+      this.__qcMethod = String(method || 'GET').toUpperCase();
     } catch (e) {
       /* ignore */
     }
@@ -76,8 +88,9 @@
   };
   XMLHttpRequest.prototype.send = function (body) {
     try {
-      if (this.__qcUrl && String(this.__qcUrl).indexOf(MARK) >= 0 && typeof body === 'string') {
-        send(this.__qcUrl, body, null);
+      var target = String(this.__qcUrl || '');
+      if (target && (target.indexOf(MARK) >= 0 || target.indexOf(API_MARK) >= 0) && typeof body === 'string') {
+        send(this.__qcUrl, body, null, this.__qcMethod || 'POST');
       }
     } catch (e) {
       /* ignore */

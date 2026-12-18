@@ -99,13 +99,14 @@ async function loadApis() {
   return apiCache;
 }
 
-async function rememberApi(url, body) {
+async function rememberApi(url, body, method) {
   if (!body || body.length > 20000) return;
   const path = url.split('?')[0];
+  const verb = String(method || 'POST').toUpperCase();
   const list = await loadApis();
-  const index = list.findIndex((entry) => entry.path === path);
+  const index = list.findIndex((entry) => entry.path === path && (entry.method || 'POST') === verb);
   if (index >= 0) list.splice(index, 1);
-  list.unshift({ path, url, body, at: Date.now() });
+  list.unshift({ path, url, body, method: verb, at: Date.now() });
   while (list.length > 40) list.pop();
   apiCache = list;
   await api.storage.local.set({ [K_APIS]: list });
@@ -124,7 +125,7 @@ api.webRequest.onBeforeRequest.addListener(
     const body = decodeBody(details.requestBody);
     if (!body) return undefined;
     if (details.url.includes('/ad/api/')) {
-      rememberApi(details.url, body);
+      rememberApi(details.url, body, details.method);
     }
     if (!details.url.includes('list-required')) return undefined;
     capture = {
@@ -171,6 +172,10 @@ async function findTab() {
     throw new Error('先打开千川后台（qianchuan.jinritemai.com）并登录');
   }
   return tabs.find((tab) => tab.active) || tabs[0];
+}
+
+function errorText(error) {
+  return error && error.message ? error.message : String(error);
 }
 
 function friendlyError(message) {
@@ -252,6 +257,173 @@ async function runQuery(options) {
   }
 }
 
+/* ---------------------------------------------------------------- 通用请求
+ * 网页上能做的动作，这里都能做：签名、cookie、站点上下文都是页面自己的，
+ * 我们只负责把请求体按需改掉再发一次。
+ */
+
+async function currentTabAndAavid() {
+  const tab = await findTab();
+  const match = /[?&]aavid=(\d+)/.exec(tab.url || '');
+  if (!match) {
+    throw new Error('当前页面地址里没有 aavid：先在千川打开某个账户的「计划」页');
+  }
+  return { tab, aavid: match[1] };
+}
+
+async function pageFetch(tabId, request) {
+  let reply;
+  try {
+    reply = await api.tabs.sendMessage(tabId, Object.assign({ cmd: 'fetch' }, request));
+  } catch (error) {
+    throw new Error(friendlyError(error && error.message ? error.message : String(error)));
+  }
+  if (!reply) throw new Error('页面没有响应，刷新千川页面再试');
+  return reply;
+}
+
+async function fetchJson(tabId, url, method, body) {
+  const reply = await pageFetch(tabId, { url, method, body });
+  if (!reply.ok) throw new Error(reply.error || ('接口请求失败 HTTP ' + (reply.http || 0)));
+  const payload = reply.json || {};
+  const code = payload.status_code;
+  if (code != null && Number(code) !== 0) {
+    const message = payload.message ? ' ' + payload.message : '';
+    const error = new Error('接口报错 code=' + code + message);
+    error.payload = payload;
+    throw error;
+  }
+  return payload;
+}
+
+async function fetchPlanDetail(tabId, aavid, id) {
+  const url = QC.PATHS.detail + '?adid=' + encodeURIComponent(id) + '&aavid=' + encodeURIComponent(aavid);
+  const payload = await fetchJson(tabId, url, 'GET');
+  const detail = payload.data && payload.data.adDetailInfo ? payload.data.adDetailInfo : null;
+  if (!detail) throw new Error('详情接口没有返回 adDetailInfo');
+  return detail;
+}
+
+/** 批量改 ROI：逐条看 data.results[].flag，HTTP 200 不代表每条都成功。 */
+async function updateRoi(tabId, aavid, updates) {
+  const body = JSON.stringify(QC.roiBody(updates));
+  const url = QC.PATHS.roi + '?aavid=' + encodeURIComponent(aavid);
+  const payload = await fetchJson(tabId, url, 'POST', body);
+  const data = payload.data || {};
+  const results = Array.isArray(data.results) ? data.results : [];
+  const flags = {};
+  const errors = {};
+  results.forEach((item) => {
+    if (!item || typeof item !== 'object') return;
+    const target = item.object || {};
+    const id = String(target.objectId || target.objectID || '');
+    if (!id) return;
+    flags[id] = item.flag === true;
+    const message = item.message || item.errorMsg || item.toast;
+    if (message) errors[id] = String(message);
+  });
+  const ids = updates.map((item) => String(item.id));
+  const missing = ids.filter((id) => !Object.prototype.hasOwnProperty.call(flags, id));
+  const failed = ids.filter((id) => flags[id] === false);
+  const lines = ids.map((id) => {
+    const state = flags[id] === true ? '成功' : missing.indexOf(id) >= 0 ? '无回执' : '失败';
+    return id + ' ' + state + (errors[id] ? '（' + errors[id] + '）' : '');
+  });
+  return {
+    ok: failed.length === 0 && missing.length === 0,
+    flags,
+    errors,
+    text: lines.join('\n')
+  };
+}
+
+/** 改预算 / 名称 / ROI：详情整包 → 只改目标字段 → 提交。 */
+async function updatePlan(tabId, aavid, id, changes) {
+  const detail = await fetchPlanDetail(tabId, aavid, id);
+  const body = JSON.stringify(QC.buildUpdateBody(detail, changes));
+  const url = QC.PATHS.update + '?aavid=' + encodeURIComponent(aavid);
+  await fetchJson(tabId, url, 'POST', body);
+  // 提交成功不代表平台吃下了：回读一次，对不上就当没成
+  const after = QC.parseDetail(await fetchPlanDetail(tabId, aavid, id));
+  const problems = [];
+  if (changes.budget != null) {
+    const want = Number(changes.budget);
+    if (after.budget === null || Math.abs(after.budget - want) > 0.01) {
+      problems.push('预算回读 ' + QC.money(after.budget) + ' 元，和目标的 ' + QC.money(want) + ' 元不一致');
+    }
+  }
+  if (changes.roi != null) {
+    const want = Number(changes.roi);
+    if (after.roiTarget === null || Math.abs(after.roiTarget - want) > 0.001) {
+      problems.push('ROI 回读 ' + QC.ratio(after.roiTarget) + '，和目标的 ' + QC.ratio(want) + ' 不一致');
+    }
+  }
+  if (changes.name != null) {
+    const want = String(changes.name).trim();
+    if (after.name !== want) problems.push('名称回读「' + after.name + '」，和目标「' + want + '」不一致');
+  }
+  return {
+    ok: problems.length === 0,
+    text: [
+      '计划 ' + after.name + '（' + after.id + '）',
+      '预算 ' + QC.money(after.budget) + ' 元',
+      'ROI 目标 ' + QC.ratio(after.roiTarget),
+      '状态 ' + after.status
+    ].concat(problems).join('\n'),
+    detail: after
+  };
+}
+
+async function deletePlans(tabId, aavid, ids) {
+  const body = JSON.stringify(QC.batchOperationBody(ids, QC.OPT_DELETE));
+  const url = QC.PATHS.batch + '?aavid=' + encodeURIComponent(aavid);
+  await fetchJson(tabId, url, 'POST', body);
+  // 删除是软删除：回读详情看 adDeliveryName 有没有变成「已删除」
+  const lines = [];
+  let ok = true;
+  for (const id of ids) {
+    try {
+      const after = QC.parseDetail(await fetchPlanDetail(tabId, aavid, id));
+      const gone = after.status.indexOf('已删除') >= 0;
+      if (!gone) ok = false;
+      lines.push(id + ' ' + (gone ? '已删除' : '仍是「' + after.status + '」'));
+    } catch (error) {
+      ok = false;
+      lines.push(id + ' 回读失败：' + errorText(error));
+    }
+  }
+  return { ok, text: '提交删除 ' + ids.length + ' 条\n' + lines.join('\n') };
+}
+
+async function loadPlanLogs(tabId, aavid, id, days) {
+  const params = QC.logQuery(id, aavid, days);
+  const query = Object.keys(params).map((key) => encodeURIComponent(key) + '=' + encodeURIComponent(params[key])).join('&');
+  const payload = await fetchJson(tabId, QC.PATHS.logs + '?' + query, 'GET');
+  return QC.logRows(payload.data || {});
+}
+
+/** 模板重放：拿上一次抓到的请求体，改完再发，用于网页上能点、但没做专门入口的动作。 */
+async function runApi(tabId, aavid, request) {
+  const path = String(request.path || '').split('?')[0];
+  const method = String(request.method || 'POST').toUpperCase();
+  const list = await loadApis();
+  const template = list.find((item) => item.path === path && (item.method || 'POST') === method);
+  let url = request.url || (template && template.url) || '';
+  if (!url) {
+    url = path + (aavid ? '?aavid=' + encodeURIComponent(aavid) : '');
+  }
+  let body = request.body;
+  if (body === undefined || body === null || body === '') {
+    body = method === 'GET' ? undefined : template && template.body;
+  }
+  const reply = await pageFetch(tabId, { url, method, body });
+  return {
+    ok: !!reply.ok,
+    http: reply.http || 0,
+    text: String(reply.text || reply.error || '').slice(0, 20000)
+  };
+}
+
 /* ---------------------------------------------------------------- 消息 */
 
 api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -260,13 +432,20 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // 页面钩子抓到的请求（content script 转过来的），和 webRequest 那条路互为备份
   if (msg.type === 'captured') {
     if (!msg.url || !msg.body) return undefined;
-    if (!msg.url.includes('list-required')) return undefined;
+    if (!msg.url.includes('list-required')) {
+      // 不是计划列表，但也是 /ad/api/ 的签名请求 → 存成模板，接口控制台能重放
+      if (String(msg.url).includes('/ad/api/')) {
+        rememberApi(String(msg.url), String(msg.body), msg.method);
+      }
+      return undefined;
+    }
     if (capture && capture.url === msg.url && capture.body === msg.body && Date.now() - capture.at < 1500) {
       return undefined;
     }
     capture = {
       url: String(msg.url),
       body: String(msg.body),
+      method: String(msg.method || 'POST').toUpperCase(),
       headers: msg.headers || null,
       at: Date.now(),
       tabId: sender && sender.tab ? sender.tab.id : -1,
@@ -293,6 +472,71 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     runQuery(msg.options || {})
       .then((result) => sendResponse({ ok: true, result }))
       .catch((error) => sendResponse({ ok: false, error: error && error.message ? error.message : String(error) }));
+    return true;
+  }
+
+  /* ------------------------------------------------------------ 写操作 */
+
+  if (msg.type === 'plan:detail') {
+    currentTabAndAavid()
+      .then(({ tab, aavid }) => fetchPlanDetail(tab.id, aavid, msg.id))
+      .then((detail) => sendResponse({ ok: true, detail: QC.parseDetail(detail) }))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'plan:logs') {
+    currentTabAndAavid()
+      .then(({ tab, aavid }) => loadPlanLogs(tab.id, aavid, msg.id, msg.days || 1))
+      .then((rows) => sendResponse({ ok: true, rows }))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'plan:roi') {
+    currentTabAndAavid()
+      .then(({ tab, aavid }) => updateRoi(tab.id, aavid, msg.updates || []))
+      .then((reply) => sendResponse({ ok: reply.ok, text: reply.text, flags: reply.flags, errors: reply.errors }))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'plan:update') {
+    currentTabAndAavid()
+      .then(({ tab, aavid }) => updatePlan(tab.id, aavid, msg.id, msg.changes || {}))
+      .then((reply) => sendResponse({ ok: true, text: reply.text, detail: reply.detail }))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'plan:delete') {
+    currentTabAndAavid()
+      .then(({ tab, aavid }) => deletePlans(tab.id, aavid, msg.ids || []))
+      .then((reply) => sendResponse({ ok: reply.ok, text: reply.text }))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'api:list') {
+    loadApis()
+      .then((list) => sendResponse({
+        ok: true,
+        items: list.map((item) => ({
+          path: item.path,
+          method: item.method || 'POST',
+          at: item.at || 0,
+          body: String(item.body || '').slice(0, 8000)
+        }))
+      }))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'api:run') {
+    currentTabAndAavid()
+      .then(({ tab, aavid }) => runApi(tab.id, aavid, msg.request || {}))
+      .then((reply) => sendResponse(reply))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
     return true;
   }
 

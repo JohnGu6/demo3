@@ -109,6 +109,21 @@ jobs:
           grep -q "deinit" "${PANEL}" && { echo "::error::${PANEL} 还有 deinit 访问 @MainActor 属性（旧版）"; fail=1; }
           grep -q "ObjCGradientSizing" "${BLUR}" && { echo "::error::${BLUR} 还带着没人用的 ObjC 桥接类（旧版）"; fail=1; }
 
+          # 1.1.0 起：写操作那一层必须都在，缺一个就说明仓库只推了一半
+          EXT="browser/Reynard/Resources/extensions/qianchuan"
+          DETAIL="browser/Reynard/Client/Interface/Qianchuan/QianchuanPlanDetailViewController.swift"
+          CONSOLE="browser/Reynard/Client/Interface/Qianchuan/QianchuanConsoleViewController.swift"
+          grep -q "update_uni_promotion_roi" "${EXT}/core.js" || { echo "::error::${EXT}/core.js 缺 ROI 接口口径"; fail=1; }
+          grep -q "plan:roi" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺 plan:roi 路由"; fail=1; }
+          grep -q "cmd === 'fetch'" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 缺通用请求"; fail=1; }
+          grep -q "const ROUTES" "${EXT}/content/native.js" || { echo "::error::${EXT}/content/native.js 缺动作转发"; fail=1; }
+          [ -f "${DETAIL}" ] || { echo "::error::缺 ${DETAIL}"; fail=1; }
+          [ -f "${CONSOLE}" ] || { echo "::error::缺 ${CONSOLE}"; fail=1; }
+          VER_MANIFEST=$(python3 -c "import json;print(json.load(open('${EXT}/manifest.json'))['version'])")
+          VER_SWIFT=$(sed -n 's/.*bundledVersion = "\([0-9.]*\)".*/\1/p' "${ADDON}" | head -1)
+          [ "${VER_MANIFEST}" = "${VER_SWIFT}" ] || { echo "::error::扩展版本不一致：manifest ${VER_MANIFEST} / Swift ${VER_SWIFT}"; fail=1; }
+          echo "扩展版本：${VER_MANIFEST}"
+
           [ "${fail}" -eq 0 ] || { echo "::error::仓库里的源码和交付包不一致，先整包重新上传再跑"; exit 1; }
           echo "源码对齐：3 个文件都是这一版"
 

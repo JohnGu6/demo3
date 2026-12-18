@@ -68,12 +68,19 @@ final class QianchuanPanelViewController: UIViewController {
             target: self,
             action: #selector(close)
         )
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
+        let exportItem = UIBarButtonItem(
             title: "导出",
             style: .plain,
             target: self,
             action: #selector(showExportSheet)
         )
+        let consoleItem = UIBarButtonItem(
+            title: "接口",
+            style: .plain,
+            target: self,
+            action: #selector(showConsole)
+        )
+        navigationItem.rightBarButtonItems = [exportItem, consoleItem]
 
         configureTable()
         configureHeader()
@@ -281,7 +288,7 @@ final class QianchuanPanelViewController: UIViewController {
         })
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
         if let popover = sheet.popoverPresentationController,
-           let source = navigationItem.rightBarButtonItem {
+           let source = navigationItem.rightBarButtonItems?.first {
             popover.barButtonItem = source
         }
         present(sheet, animated: true)
@@ -321,6 +328,11 @@ final class QianchuanPanelViewController: UIViewController {
             alert.addAction(UIAlertAction(title: "好", style: .default))
             present(alert, animated: true)
         }
+    }
+
+    @objc private func showConsole() {
+        let console = QianchuanConsoleViewController(session: session)
+        navigationController?.pushViewController(console, animated: true)
     }
 
     @objc private func toggleOnlyRunning() {
@@ -484,9 +496,12 @@ extension QianchuanPanelViewController: UITableViewDataSource, UITableViewDelega
                 "消耗 " + QianchuanSnapshot.money(plan.spend),
                 "成交 " + QianchuanSnapshot.money(plan.gmv),
                 "ROI " + QianchuanSnapshot.ratio(plan.roi),
+                "目标 " + QianchuanSnapshot.ratio(plan.targetRoi),
                 plan.status,
             ].joined(separator: " · ")
             cell.detailTextLabel?.textColor = plan.isRunning ? .secondaryLabel : .tertiaryLabel
+            cell.selectionStyle = .default
+            cell.accessoryType = .disclosureIndicator
             return cell
 
         case let .placeholder(text):
@@ -505,6 +520,14 @@ extension QianchuanPanelViewController: UITableViewDataSource, UITableViewDelega
             cell.detailTextLabel?.textColor = tint ?? .label
             return cell
         }
+    }
+
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let row = sections[indexPath.section].rows[indexPath.row]
+        guard case let .plan(plan) = row else { return }
+        let detail = QianchuanPlanDetailViewController(session: session, id: plan.id, name: plan.name)
+        navigationController?.pushViewController(detail, animated: true)
     }
 
     private func subtitleCell(_ identifier: String) -> UITableViewCell {

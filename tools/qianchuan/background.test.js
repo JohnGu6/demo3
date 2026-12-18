@@ -1,0 +1,206 @@
+'use strict';
+
+/* 后台消息链路单测：node tools/qianchuan/background.test.js
+ * 用假的 browser API 跑一遍 background.js 的真实代码，
+ * 覆盖「详情 / 改 ROI / 改预算 / 删除 / 日志 / 模板列表 / 模板重放」七条消息。
+ */
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+
+const DIR = path.join(__dirname, '../../browser/Reynard/Resources/extensions/qianchuan');
+const ORIGIN_URL = 'https://qianchuan.jinritemai.com/uni-prom?aavid=1234567890';
+
+const pageRequests = [];
+const storage = {};
+
+const browser = {
+  storage: {
+    local: {
+      get: async (key) => (key in storage ? { [key]: storage[key] } : {}),
+      set: async (patch) => Object.assign(storage, patch),
+      remove: async () => {}
+    }
+  },
+  runtime: {
+    sendMessage: async () => undefined,
+    onMessage: { addListener: (fn) => { browser.__onMessage = fn; } },
+    getURL: (p) => 'resource://app/' + p,
+    openOptionsPage: () => {}
+  },
+  tabs: {
+    query: async () => [{ id: 7, url: ORIGIN_URL, active: true }],
+    sendMessage: async (tabId, msg) => {
+      pageRequests.push(msg);
+      return fakePage(msg);
+    },
+    create: async () => ({})
+  },
+  browserAction: { setBadgeText: () => {}, setBadgeBackgroundColor: () => {} },
+  webRequest: {
+    onBeforeRequest: { addListener: () => {} },
+    onBeforeSendHeaders: { addListener: () => {} }
+  }
+};
+
+const DETAIL = {
+  id: '7001',
+  orderId: '9001',
+  name: '测试计划',
+  budget: '30000000',
+  ecpRoi2Goal: 2,
+  deepExternalAction: 'AD_CONVERT_TYPE_LIVE_PAY_ROI',
+  scheduleType: 0,
+  qcpxMode: 1,
+  adDeliveryName: '投放中',
+  createMultiProductsCreative: [
+    { productId: 'P1', createCreativeInfo: { creativeType: 2, creativeSetting: { iesCoreUserId: 'U1' } } }
+  ]
+};
+
+// 假的平台状态：改完参数要能被回读看到，删除后状态变「已删除」
+let current = JSON.parse(JSON.stringify(DETAIL));
+
+function fakePage(msg) {
+  const url = String(msg.url || '');
+  if (url.includes('ad-detail-plus')) {
+    return {
+      ok: true,
+      http: 200,
+      json: { status_code: 0, data: { adDetailInfo: JSON.parse(JSON.stringify(current)) } },
+      text: '{"status_code":0}'
+    };
+  }
+  if (url.includes('update_uni_promotion_roi')) {
+    const body = JSON.parse(msg.body);
+    return {
+      ok: true,
+      http: 200,
+      json: {
+        status_code: 0,
+        data: { results: body.UpdateRoi2Infos.map((item) => ({ object: { objectId: item.ID }, flag: true })) }
+      },
+      text: '{"status_code":0}'
+    };
+  }
+  if (url.split('?')[0] === '/ad/api/creation/v1/ad/update') {
+    const body = JSON.parse(msg.body);
+    const info = body.orderInfo.adUpdateInfo;
+    if (info.budget !== undefined) current.budget = info.budget;
+    if (info.ecpRoi2Goal !== undefined) current.ecpRoi2Goal = info.ecpRoi2Goal;
+    if (body.adName) current.name = body.adName;
+    return { ok: true, http: 200, json: { status_code: 0, data: {} }, text: '{"status_code":0}' };
+  }
+  if (url.includes('batch_update_operation')) {
+    current.adDeliveryName = '已删除';
+    return { ok: true, http: 200, json: { status_code: 0, data: { results: [{ flag: true }] } }, text: '{}' };
+  }
+  if (url.includes('get_opt_log')) {
+    return {
+      ok: true,
+      http: 200,
+      json: { status_code: 0, data: { logs: [{ createTime: '2026-12-18 10:00:00', contentTitle: '修改ROI目标', contentLog: ['ROI 2→2.5'] }] } },
+      text: '{}'
+    };
+  }
+  return { ok: true, http: 200, json: { status_code: 0, data: {} }, text: '{}' };
+}
+
+const sandbox = { console, browser, setTimeout, clearTimeout, URLSearchParams, TextDecoder, Promise };
+sandbox.globalThis = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(fs.readFileSync(path.join(DIR, 'core.js'), 'utf8'), sandbox);
+vm.runInContext(fs.readFileSync(path.join(DIR, 'background.js'), 'utf8'), sandbox);
+
+const onMessage = browser.__onMessage;
+assert.strictEqual(typeof onMessage, 'function', 'background 没注册消息监听');
+
+function send(msg) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('消息没有回执：' + msg.type)), 3000);
+    const done = (reply) => {
+      clearTimeout(timer);
+      resolve(reply);
+    };
+    const async = onMessage(msg, { tab: { id: 7 } }, done);
+    if (async !== true) {
+      clearTimeout(timer);
+      resolve(undefined);
+    }
+  });
+}
+
+let passed = 0;
+function ok(name) {
+  passed++;
+  console.log('  ✓ ' + name);
+}
+
+(async () => {
+  console.log('background.js');
+
+  const detail = await send({ type: 'plan:detail', id: '7001' });
+  assert.strictEqual(detail.ok, true, JSON.stringify(detail));
+  assert.strictEqual(detail.detail.budget, 300);
+  assert.strictEqual(detail.detail.roiTarget, 2);
+  assert.ok(pageRequests.some((r) => r.url.includes('adid=7001') && r.url.includes('aavid=1234567890')));
+  ok('计划详情：GET ad-detail-plus 带 adid/aavid');
+
+  const roi = await send({ type: 'plan:roi', updates: [{ id: '7001', roi: 2.5 }] });
+  assert.strictEqual(roi.ok, true, JSON.stringify(roi));
+  const roiReq = pageRequests.find((r) => r.url.includes('update_uni_promotion_roi'));
+  assert.ok(roiReq.url.includes('aavid=1234567890'), 'ROI 请求必须带 aavid');
+  assert.strictEqual(JSON.parse(roiReq.body).OptType, 25);
+  ok('改 ROI：update_uni_promotion_roi，OptType 25');
+
+  const roiBad = await send({ type: 'plan:roi', updates: Array.from({ length: 11 }, (_, i) => ({ id: String(i), roi: 2 })) });
+  assert.strictEqual(roiBad.ok, false);
+  assert.match(roiBad.error, /最多 10 条/);
+  ok('改 ROI 超 10 条在发请求前就被拦下');
+
+  const budget = await send({ type: 'plan:update', id: '7001', changes: { budget: 400 } });
+  assert.strictEqual(budget.ok, true, JSON.stringify(budget));
+  const updReq = pageRequests.find((r) => r.url.split('?')[0] === '/ad/api/creation/v1/ad/update');
+  const updBody = JSON.parse(updReq.body);
+  assert.strictEqual(updBody.adId, '7001');
+  assert.strictEqual(updBody.orderInfo.adUpdateInfo.budget, '40000000');
+  assert.strictEqual(updBody.boundUserID, 'U1');
+  ok('改预算：先读详情再整包提交 ad/update');
+
+  const del = await send({ type: 'plan:delete', ids: ['7001', '7002'] });
+  assert.strictEqual(del.ok, true, JSON.stringify(del));
+  assert.match(del.text, /已删除/);
+  const delReq = pageRequests.find((r) => r.url.includes('batch_update_operation'));
+  assert.strictEqual(JSON.parse(delReq.body).optType, 3);
+  assert.strictEqual(JSON.parse(delReq.body).objects.length, 2);
+  ok('删除：batch_update_operation optType 3');
+
+  const logs = await send({ type: 'plan:logs', id: '7001', days: 1 });
+  assert.strictEqual(logs.ok, true, JSON.stringify(logs));
+  assert.strictEqual(logs.rows[0].title, '修改ROI目标');
+  ok('操作日志：get_opt_log 解析');
+
+  const list = await send({ type: 'api:list' });
+  assert.strictEqual(list.ok, true);
+  assert.ok(Array.isArray(list.items));
+  ok('模板列表：空表也能回');
+
+  // 模板重放：手工塞一条模板，验证 URL 复用与 ID 替换
+  storage['qc.apis'] = [{ path: '/ad/api/pmc/v1/uni-promotion/ad/pause', url: '/ad/api/pmc/v1/uni-promotion/ad/pause?aavid=1234567890', body: '{"objects":[{"objectID":"7001"}]}', method: 'POST', at: Date.now() }];
+  vm.runInContext('apiCache = null;', sandbox);
+  const run = await send({
+    type: 'api:run',
+    request: { path: '/ad/api/pmc/v1/uni-promotion/ad/pause', method: 'POST', body: '{"objects":[{"objectID":"7002"}]}' }
+  });
+  assert.strictEqual(run.ok, true, JSON.stringify(run));
+  const runReq = pageRequests.find((r) => r.url.includes('/ad/pause'));
+  assert.strictEqual(runReq.url, '/ad/api/pmc/v1/uni-promotion/ad/pause?aavid=1234567890');
+  assert.strictEqual(runReq.body, '{"objects":[{"objectID":"7002"}]}');
+  ok('模板重放：沿用捕获到的 URL，请求体用编辑后的');
+
+  console.log('\n' + passed + ' 组用例全部通过');
+})().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

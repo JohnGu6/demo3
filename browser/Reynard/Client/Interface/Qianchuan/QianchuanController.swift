@@ -105,6 +105,37 @@ struct QianchuanSnapshot {
     }
 }
 
+/// 计划详情（详情接口归一化后的字段，扩展里 QC.parseDetail 的口径）。
+struct QianchuanDetailInfo {
+    var id = ""
+    var name = ""
+    var status = ""
+    var budget: Double? = nil
+    var roiTarget: Double? = nil
+    var startTime = ""
+    var endTime = ""
+    var createTime = ""
+    var creativeCount = 0
+    var productCount = 0
+
+    var isEmpty: Bool { id.isEmpty }
+}
+
+/// 计划操作日志的一行。
+struct QianchuanLogRow {
+    let time: String
+    let title: String
+    let detail: String
+}
+
+/// 捕获到的接口模板（每次 /ad/api/ 请求都会存一份，控制台里用来重放）。
+struct QianchuanTemplate {
+    let path: String
+    let method: String
+    let at: Date?
+    let body: String
+}
+
 final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelegate {
     static let shared = QianchuanController()
 
@@ -165,6 +196,70 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
         notify()
         port.postMessage(["action": "query", "options": options])
         return true
+    }
+
+    // MARK: - 详情 / 写操作 / 模板
+
+    /// 最近一次读到的计划详情。
+    private(set) var planDetail: QianchuanDetailInfo?
+    /// 详情读完（info 为 nil 时 error 有值）。
+    var onDetail: ((QianchuanDetailInfo?, String?) -> Void)?
+    /// 操作日志读完。
+    var onLogs: ((String, [QianchuanLogRow], String?) -> Void)?
+    /// 写操作回执：成功与否 + 给人看的一句话。
+    var onAction: ((Bool, String) -> Void)?
+    /// 接口模板列表。
+    var onTemplates: (([QianchuanTemplate], String?) -> Void)?
+    /// 接口控制台重放回执：成功与否 + 原始返回文本。
+    var onApiResult: ((Bool, String) -> Void)?
+
+    func loadDetail(for session: GeckoSession?, id: String) {
+        guard let port = port(for: session) else { return }
+        port.postMessage(["action": "detail", "args": ["id": id]])
+    }
+
+    func loadLogs(for session: GeckoSession?, id: String, days: Int = 7) {
+        guard let port = port(for: session) else { return }
+        port.postMessage(["action": "logs", "args": ["id": id, "days": days]])
+    }
+
+    /// 批量改 ROI：一次最多 10 条（扩展侧硬拦）。
+    func updateRoi(for session: GeckoSession?, updates: [[String: Any]]) {
+        guard let port = port(for: session) else { return }
+        port.postMessage(["action": "roi", "args": ["updates": updates]])
+    }
+
+    func updatePlan(
+        for session: GeckoSession?,
+        id: String,
+        budget: Double? = nil,
+        roi: Double? = nil,
+        name: String? = nil
+    ) {
+        guard let port = port(for: session) else { return }
+        var changes: [String: Any] = [:]
+        if let budget { changes["budget"] = budget }
+        if let roi { changes["roi"] = roi }
+        if let name { changes["name"] = name }
+        port.postMessage(["action": "update", "args": ["id": id, "changes": changes]])
+    }
+
+    func deletePlans(for session: GeckoSession?, ids: [String]) {
+        guard let port = port(for: session) else { return }
+        port.postMessage(["action": "delete", "args": ["ids": ids]])
+    }
+
+    func loadTemplates(for session: GeckoSession?) {
+        guard let port = port(for: session) else { return }
+        port.postMessage(["action": "apiList"])
+    }
+
+    func runApi(for session: GeckoSession?, path: String, method: String, body: String) {
+        guard let port = port(for: session) else { return }
+        port.postMessage([
+            "action": "apiRun",
+            "args": ["request": ["path": path, "method": method, "body": body]]
+        ])
     }
 
     // MARK: - AddonPortDelegate
@@ -229,8 +324,95 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
             }
             notify()
 
+        case "reply":
+            handleReply(payload)
+            notify()
+
         default:
             break
+        }
+    }
+
+    /// 详情 / 写操作 / 模板 / 控制台 的统一回执。
+    private func handleReply(_ payload: [String: Any]) {
+        let action = payload["action"] as? String ?? ""
+        let ok = Self.bool(payload["ok"]) ?? false
+        let error = payload["error"] as? String ?? ""
+        let data = Self.object(payload["data"])
+
+        switch action {
+        case "detail":
+            if ok, let row = data.flatMap({ Self.object($0["detail"]) }) {
+                let info = Self.detailInfo(row)
+                planDetail = info
+                onDetail?(info, nil)
+            } else {
+                onDetail?(nil, error.isEmpty ? "详情读取失败" : error)
+            }
+
+        case "logs":
+            let rows = Self.logRows(data?["rows"])
+            let id = (data?["id"] as? String) ?? ""
+            onLogs?(id, rows, ok ? nil : (error.isEmpty ? "日志读取失败" : error))
+
+        case "roi", "update", "delete":
+            let text = (data?["text"] as? String) ?? (ok ? "已提交" : error)
+            if action == "update", let row = data.flatMap({ Self.object($0["detail"]) }) {
+                let info = Self.detailInfo(row)
+                planDetail = info
+                onDetail?(info, nil)
+            }
+            onAction?(ok, text)
+
+        case "apiList":
+            onTemplates?(Self.templates(data?["items"]), ok ? nil : error)
+
+        case "apiRun":
+            let text = (data?["text"] as? String) ?? error
+            onApiResult?(ok, text)
+
+        default:
+            break
+        }
+    }
+
+    private static func detailInfo(_ row: [String: Any]) -> QianchuanDetailInfo {
+        var info = QianchuanDetailInfo()
+        info.id = row["id"] as? String ?? ""
+        info.name = row["name"] as? String ?? ""
+        info.status = row["status"] as? String ?? ""
+        info.budget = number(row["budget"])
+        info.roiTarget = number(row["roiTarget"])
+        info.startTime = row["startTime"] as? String ?? ""
+        info.endTime = row["endTime"] as? String ?? ""
+        info.createTime = row["createTime"] as? String ?? ""
+        info.creativeCount = int(row["creativeCount"]) ?? 0
+        info.productCount = array(row["products"])?.count ?? 0
+        return info
+    }
+
+    private static func logRows(_ any: Any?) -> [QianchuanLogRow] {
+        guard let rows = array(any) else { return [] }
+        return rows.compactMap { item in
+            guard let row = object(item) else { return nil }
+            return QianchuanLogRow(
+                time: row["time"] as? String ?? "",
+                title: row["title"] as? String ?? "",
+                detail: row["detail"] as? String ?? ""
+            )
+        }
+    }
+
+    private static func templates(_ any: Any?) -> [QianchuanTemplate] {
+        guard let rows = array(any) else { return [] }
+        return rows.compactMap { item in
+            guard let row = object(item) else { return nil }
+            return QianchuanTemplate(
+                path: row["path"] as? String ?? "",
+                method: row["method"] as? String ?? "POST",
+                at: date(row["at"]),
+                body: row["body"] as? String ?? ""
+            )
         }
     }
 
@@ -312,7 +494,7 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
 
     /// Gecko 回传的值是 `[String: Any?]`，里面可能套着多层 Optional，
     /// 这里统一拆成纯 `[String: Any]` / `[Any]`，避免 Optional 套娃导致解析失败。
-    private static func unwrap(_ value: Any) -> Any? {
+    static func unwrap(_ value: Any) -> Any? {
         if value is NSNull {
             return nil
         }
@@ -359,17 +541,17 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
         return value
     }
 
-    private static func object(_ any: Any?) -> [String: Any]? {
+    static func object(_ any: Any?) -> [String: Any]? {
         guard let any else { return nil }
         return unwrap(any) as? [String: Any]
     }
 
-    private static func array(_ any: Any?) -> [Any]? {
+    static func array(_ any: Any?) -> [Any]? {
         guard let any else { return nil }
         return unwrap(any) as? [Any]
     }
 
-    private static func number(_ any: Any?) -> Double? {
+    static func number(_ any: Any?) -> Double? {
         guard let any else { return nil }
         let value = unwrap(any) ?? any
         switch value {
@@ -386,11 +568,11 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
         }
     }
 
-    private static func int(_ any: Any?) -> Int? {
+    static func int(_ any: Any?) -> Int? {
         number(any).map { Int($0) }
     }
 
-    private static func bool(_ any: Any?) -> Bool? {
+    static func bool(_ any: Any?) -> Bool? {
         guard let any else { return nil }
         let value = unwrap(any) ?? any
         switch value {
@@ -403,7 +585,7 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
         }
     }
 
-    private static func date(_ any: Any?) -> Date? {
+    static func date(_ any: Any?) -> Date? {
         guard let millis = number(any), millis > 0 else { return nil }
         return Date(timeIntervalSince1970: millis > 100_000_000_000 ? millis / 1000 : millis)
     }

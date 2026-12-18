@@ -67,6 +67,8 @@
         type: 'captured',
         url: String(data.url),
         body: String(data.body),
+        method: data.method || 'POST',
+        kind: data.kind || 'list',
         headers: data.headers || null
       });
       if (sent && typeof sent.catch === 'function') sent.catch(function () {});
@@ -116,11 +118,62 @@
     return { ok: true, status: response.status, data: payload.data || {} };
   }
 
+  /* ------------------------------------------------------- 通用请求（写操作） */
+
+  // 网页自己能发的请求，这里原样发一次，返回原始文本给接口控制台看
+  async function rawRequest(msg) {
+    const method = String(msg.method || 'POST').toUpperCase();
+    const init = {
+      method,
+      credentials: 'include',
+      headers: { 'content-type': 'application/json' }
+    };
+    if (method !== 'GET' && method !== 'HEAD' && msg.body != null && msg.body !== '') {
+      init.body = String(msg.body);
+    }
+    let response;
+    try {
+      response = await fetch(msg.url, init);
+    } catch (error) {
+      return {
+        ok: false,
+        http: 0,
+        text: '',
+        error: '请求发不出去：' + (error && error.message ? error.message : error)
+      };
+    }
+    let text = '';
+    try {
+      text = await response.text();
+    } catch (error) {
+      text = '';
+    }
+    let json = null;
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch (error) {
+      json = null;
+    }
+    if (!json) {
+      const hint = response.status === 401 || response.status === 403
+        ? '登录态过期了，重新扫码登录'
+        : '接口没返回 JSON（HTTP ' + response.status + '）';
+      return { ok: false, http: response.status, text: String(text).slice(0, 4000), error: hint };
+    }
+    return { ok: true, http: response.status, text: String(text).slice(0, 20000), json };
+  }
+
   api.runtime.onMessage.addListener(function (msg, sender, sendResponse) {
     if (!msg || !msg.cmd) return undefined;
     if (msg.cmd === 'ping') {
       sendResponse({ ok: true, href: location.href, title: document.title });
       return undefined;
+    }
+    if (msg.cmd === 'fetch') {
+      rawRequest(msg).then(sendResponse).catch(function (error) {
+        sendResponse({ ok: false, http: 0, text: '', error: String(error) });
+      });
+      return true;
     }
     if (msg.cmd === 'replay') {
       replay(msg).then(sendResponse).catch(function (error) {
