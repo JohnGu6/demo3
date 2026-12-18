@@ -246,6 +246,15 @@ def main() -> int:
     unresolved: list[tuple[str, str]] = []
     ambiguous: list[tuple[str, str, int]] = []
 
+    # 生成类头（ErrorList.h 等）不能指望"递归的时候正好被扫到"：
+    # 只要 dist/include 里没有就先做一份。缓存命中的时候没有源码树，
+    # 这些头必须已经在缓存里，否则整轮白跑。
+    if not args.verify_only:
+        for gname in GENERATORS:
+            gdst = os.path.join(dist_inc, gname)
+            if not os.path.isfile(gdst) and generate(gname, src_root, dist_inc):
+                generated.append((gname, GENERATORS[gname][0] + " · 预生成"))
+
     seen: set[str] = set()
     queue: list[tuple[str, bool, str]] = list(seeds)
 
@@ -331,6 +340,12 @@ def main() -> int:
             print(f"      {name:<48} 选中 {chosen}（共 {total} 个候选）")
 
     if unresolved:
+        if args.verify_only:
+            # 校验模式没有源码树，既补不了也生成不了，判死只会让缓存命中的
+            # 那一轮在 20 秒后无意义地挂掉。真正说了算的是下面的语法预演：
+            # clang 报 file not found 才算缺。
+            print("::warning::dist/include 里还缺上面这些头，交给语法预演判定")
+            return 0
         print("::error::头文件闭包不完整，xcodebuild 一定编不过；上面列的就是缺的东西")
         return 1
 

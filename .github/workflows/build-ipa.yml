@@ -68,7 +68,7 @@ jobs:
         run: |
           set -euo pipefail
           FINGERPRINT="$(find patches tools/development -type f | sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-12)"
-          echo "key=prebuilt-engine-${ENGINE_VERSION}-${FINGERPRINT}-1.0.2" >> "$GITHUB_OUTPUT"
+          echo "key=prebuilt-engine-${ENGINE_VERSION}-${FINGERPRINT}-1.0.5" >> "$GITHUB_OUTPUT"
           echo "指纹: $FINGERPRINT"
 
       - name: 恢复引擎产物缓存
@@ -185,7 +185,7 @@ jobs:
         run: |
           set -euo pipefail
           missing=0
-          for f in "$DIST/include" "$DIST/bin/XUL" browser/Reynard/ThirdParty/idevice browser/Reynard/ThirdParty/ZIPFoundation; do
+          for f in "$DIST/include" "$DIST/include/ErrorList.h" "$DIST/bin/XUL" browser/Reynard/ThirdParty/idevice browser/Reynard/ThirdParty/ZIPFoundation; do
             if [ -e "$f" ]; then echo "OK   $f"; else echo "缺!! $f"; missing=$((missing+1)); fi
           done
           echo "dist/include: $(find "$DIST/include" -type f | wc -l | tr -d ' ') 个文件"
@@ -217,11 +217,12 @@ jobs:
                  -isysroot "$SDK" -target arm64-apple-ios13.0 \
                  -I "$PWD/$DIST/include" \
                  -I "$PWD/browser/GeckoView" -I "$PWD/browser/GeckoView/Support" \
+                 -I "$PWD/browser/Helper" \
                  -I "$PWD/browser/Reynard/ThirdParty" \
                  "$f" >>"$LOG" 2>&1; then
               fail=$((fail + 1))
             fi
-          done < <(find browser/GeckoView -name "*.mm" -o -name "*.m" | sort)
+          done < <(find browser/GeckoView browser/Helper \( -name "*.mm" -o -name "*.m" \) | sort)
 
           echo "预演：$n 个文件，$fail 个报错"
           # 只对"找不到头文件"判死：这类错误 xcodebuild 一定也过不去。
