@@ -43,6 +43,26 @@ jobs:
         with:
           submodules: false
 
+      - name: 自检 · $变量后面紧跟中文会让 bash 把中文并进变量名
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import glob, re, sys
+          pat = re.compile(r'(?<!\\)\$([A-Za-z_][A-Za-z0-9_]*)([^\x00-\x7F])')
+          files = sorted(glob.glob('tools/development/*.sh') + glob.glob('.github/workflows/*.yml'))
+          hits = []
+          for f in files:
+              for n, line in enumerate(open(f, encoding='utf-8', errors='replace'), 1):
+                  for m in pat.finditer(line):
+                      hits.append('%s:%d: $%s%s' % (f, n, m.group(1), m.group(2)))
+          if hits:
+              print('::error::下面这些地方的 $变量 后面紧跟中文，set -u 下会崩：')
+              for h in hits:
+                  print('  ' + h)
+              sys.exit(1)
+          print('自检通过：%d 个脚本，没有 $变量 紧跟中文' % len(files))
+          PY
+
       - name: 计算缓存指纹
         id: fp
         run: |
@@ -105,56 +125,56 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
-          mkdir -p "$DIST/bin"
-          curl -fL --retry 3 --retry-delay 5 -o /tmp/engine.tipa "$ENGINE_URL"
+          mkdir -p "${DIST}/bin"
+          curl -fL --retry 3 --retry-delay 5 -o /tmp/engine.tipa "${ENGINE_URL}"
           ls -lh /tmp/engine.tipa
           rm -rf /tmp/tipa && mkdir -p /tmp/tipa
           unzip -q /tmp/engine.tipa -d /tmp/tipa
 
           # 上游成品分两处，要合到同一个 dist/bin：
-          #   <app>/Frameworks/                        -> XUL(218M) + 12 个 *.dylib
+          #   <app>/Frameworks/                                -> XUL(218M) + 12 个 *.dylib
           #   <app>/Frameworks/GeckoView.framework/Frameworks/ -> res/chrome/defaults 资源树(52M)
           APP="$(find /tmp/tipa -maxdepth 2 -type d -name "*.app" | head -1)"
-          if [ -z "$APP" ]; then
+          if [ -z "${APP}" ]; then
             echo "::error::解包后没找到 .app"
             find /tmp/tipa -maxdepth 3 -type d | head -20
             exit 1
           fi
-          APPFW="$APP/Frameworks"
-          RES="$APPFW/GeckoView.framework/Frameworks"
-          if [ ! -f "$APPFW/XUL" ]; then
-            echo "::error::$APPFW 里没有 XUL"
-            ls -la "$APPFW"
+          APPFW="${APP}/Frameworks"
+          RES="${APPFW}/GeckoView.framework/Frameworks"
+          if [ ! -f "${APPFW}/XUL" ]; then
+            echo "::error::${APPFW} 里没有 XUL"
+            ls -la "${APPFW}"
             exit 1
           fi
-          if [ ! -d "$RES" ]; then
-            echo "::error::没找到资源树 $RES"
-            find "$APPFW" -maxdepth 3 -type d | head -20
+          if [ ! -d "${RES}" ]; then
+            echo "::error::没找到资源树 ${RES}"
+            find "${APPFW}" -maxdepth 3 -type d | head -20
             exit 1
           fi
 
-          echo "资源树: $RES"
-          rsync -a "$RES/" "$DIST/bin/"
-          echo "二进制: $APPFW（排除 GeckoView.framework 本体，免得被 AddGecko.sh 嵌套拷贝）"
-          rsync -a --exclude "GeckoView.framework" "$APPFW/" "$DIST/bin/"
+          echo "资源树: ${RES}"
+          rsync -a "${RES}/" "${DIST}/bin/"
+          echo "二进制: ${APPFW}  (排除 GeckoView.framework 本体，免得被 AddGecko.sh 嵌套拷贝)"
+          rsync -a --exclude "GeckoView.framework" "${APPFW}/" "${DIST}/bin/"
 
-          test -f "$DIST/bin/XUL" || { echo "::error::dist/bin 里没有 XUL"; exit 1; }
-          DYLIB_N="$(find "$DIST/bin" -maxdepth 1 -name "*.dylib" | wc -l | tr -d ' ')"
-          RES_N="$(find "$DIST/bin/res" -type f 2>/dev/null | wc -l | tr -d ' ')"
-          echo "XUL: $(du -h "$DIST/bin/XUL" | cut -f1)"
-          echo "dylib 数量: $DYLIB_N"
-          echo "res 文件数: $RES_N"
-          if [ "$DYLIB_N" -lt 8 ]; then
-            echo "::error::dylib 只有 $DYLIB_N 个，引擎产物不完整"
-            ls -la "$DIST/bin" | head -40
+          test -f "${DIST}/bin/XUL" || { echo "::error::dist/bin 里没有 XUL"; exit 1; }
+          DYLIB_N="$(find "${DIST}/bin" -maxdepth 1 -name "*.dylib" | wc -l | tr -d ' ')"
+          RES_N="$(find "${DIST}/bin/res" -type f 2>/dev/null | wc -l | tr -d ' ')"
+          echo "XUL: $(du -h "${DIST}/bin/XUL" | cut -f1)"
+          echo "dylib 数量: ${DYLIB_N}"
+          echo "res 文件数: ${RES_N}"
+          if [ "${DYLIB_N}" -lt 8 ]; then
+            echo "::error::dylib 只有 ${DYLIB_N} 个，引擎产物不完整"
+            ls -la "${DIST}/bin" | head -40
             exit 1
           fi
-          if [ "$RES_N" -lt 100 ]; then
-            echo "::error::资源树只拷到 $RES_N 个文件，明显不完整"
-            ls -la "$DIST/bin" | head -40
+          if [ "${RES_N}" -lt 100 ]; then
+            echo "::error::资源树只拷到 ${RES_N} 个文件，明显不完整"
+            ls -la "${DIST}/bin" | head -40
             exit 1
           fi
-          du -sh "$DIST/bin"
+          du -sh "${DIST}/bin"
 
       - name: 检查产物
         run: |
