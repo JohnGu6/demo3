@@ -106,6 +106,7 @@ jobs:
           BVC="browser/Reynard/Client/Interface/BrowserViewController.swift"
           PAGEACT="browser/Reynard/Client/Interface/BrowserViewController+PageActions.swift"
           SUITE="browser/Reynard/Client/Interface/Qianchuan/QianchuanSuite.swift"
+          WEB="browser/Reynard/Client/Interface/Qianchuan/QianchuanWebViewController.swift"
           BLUR="browser/Reynard/ThirdParty/BlurUIKit/UIKit/VariableBlurView.swift"
 
           grep -q "^import GeckoView" "${ADDON}" || { echo "::error::${ADDON} 缺 import GeckoView（旧版）"; fail=1; }
@@ -191,6 +192,12 @@ jobs:
           grep -q "stats:day" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺汇总路由"; fail=1; }
           grep -q "balance: 'account:balance'" "${EXT}/content/native.js" || { echo "::error::${EXT}/content/native.js 缺余额转发"; fail=1; }
           grep -q "func requestBalance" "${CTRL}" || { echo "::error::${CTRL} 缺余额请求"; fail=1; }
+          # 1.5.1：网页是管家推出的精简子页面，不再露出整套浏览器外壳
+          [ -f "${WEB}" ] || { echo "::error::缺 ${WEB}"; fail=1; }
+          grep -q "final class QianchuanWebViewController" "${WEB}" || { echo "::error::${WEB} 缺精简网页容器"; fail=1; }
+          grep -q "返回管家" "${WEB}" || { echo "::error::${WEB} 缺返回管家"; fail=1; }
+          grep -q "createSession" "${WEB}" || { echo "::error::${WEB} 没用独立会话"; fail=1; }
+          grep -q "QianchuanWebViewController(sessionManager:" "${PAGEACT}" || { echo "::error::${PAGEACT} 网页入口没走精简容器"; fail=1; }
           grep -q "还没捕获到接口 · 先在千川页面点一次" "${CTRL}" && { echo "::error::${CTRL} 还在让用户先去点页面"; fail=1; }
           grep -q "ListAdsModules" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺按请求体认列表"; fail=1; }
           grep -q "cmd === 'reload'" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 缺 reload 兜底"; fail=1; }

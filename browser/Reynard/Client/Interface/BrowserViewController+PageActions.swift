@@ -109,19 +109,15 @@ extension BrowserViewController {
         view.endEditing(true)
     }
     
-    /// 「网页」：把浏览器调出来（登录、扫码、看原始页面），右下角留一个「管家」按钮随时回主界面。
+    /// 「网页」：以管家子页面的形式全屏推出精简网页（登录、扫码、建计划兜底）。
+    /// 不再把管家藏起来露出整套浏览器外壳；关闭网页就回到原来的页签。
     func showQianchuanWebMode() {
-        guard let host = qianchuanHost else {
-            return
-        }
-        host.view.isHidden = true
         if let tabs = qianchuanTabs, tabs.isViewLoaded {
             tabs.updateSession(tabManager.selectedTab?.session)
         }
-        installQianchuanReturnButton()
-        qianchuanReturnButton.isHidden = false
-        view.bringSubviewToFront(qianchuanReturnButton)
-        refreshAddressBar()
+        let web = QianchuanWebViewController(sessionManager: sessionManager)
+        let presenter: UIViewController = qianchuanTabs ?? self
+        presenter.present(web, animated: true)
     }
     
     /// 网页模式下的「管家」悬浮按钮：不占地址栏，点一下直接盖回主界面
