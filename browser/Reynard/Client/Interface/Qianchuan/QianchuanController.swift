@@ -116,8 +116,15 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
     private(set) var snapshot = QianchuanSnapshot()
     /// 最近一次查询失败的原因（UI 取走后可清空）。
     private(set) var lastError: String?
+    /// 内置扩展当前状态（装没装上、启没启用），面板直接显示，省得靠日志猜。
+    private(set) var extensionStatus = "扩展：状态未知"
     /// 数据变化回调（主线程）。
     var onUpdate: ((QianchuanSnapshot) -> Void)?
+
+    func setExtensionStatus(_ text: String) {
+        extensionStatus = text
+        notify()
+    }
 
     // MARK: - 会话挂载
 
@@ -163,9 +170,11 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
     // MARK: - AddonPortDelegate
 
     func addonPortDidConnect(_ port: AddonPort) {
+        // 只认这个扩展 + 这个端口名；顶层页面和内容脚本都收
+        // （内容脚本的 frameId 有时不在 payload 里，按 isTopLevel 判会把它误杀掉）
         guard port.sender.extensionID == Self.extensionID,
-              port.sender.isTopLevel,
-              port.name == Self.portName else {
+              port.name == Self.portName,
+              port.sender.isTopLevel || port.sender.environment == .contentScript else {
             port.disconnect()
             return
         }

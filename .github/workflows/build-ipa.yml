@@ -486,13 +486,11 @@ jobs:
         run: |
           set -euo pipefail
           APP="$(find browser/build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -1)"
-          python3 tools/trollstore/check_entitlements.py "${APP}/Reynard"
-          python3 tools/trollstore/check_entitlements.py "${APP}/ts_ptrace_jit" || \
-            echo "::warning::ts_ptrace_jit 少 get-task-allow（上游本来就没有，可接受）"
+          python3 tools/trollstore/check_entitlements.py "${APP}/Reynard" main
+          python3 tools/trollstore/check_entitlements.py "${APP}/ts_ptrace_jit" jit
           HELPER="${APP}/PlugIns/Reynard Helper.appex/Reynard Helper"
           if [ -f "${HELPER}" ]; then
-            python3 tools/trollstore/check_entitlements.py "${HELPER}" || \
-              echo "::warning::Helper 的 entitlements 不完整"
+            python3 tools/trollstore/check_entitlements.py "${HELPER}" helper
           fi
 
       - name: 打包 ipa

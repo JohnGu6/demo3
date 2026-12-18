@@ -8,11 +8,13 @@ import plistlib
 import struct
 import sys
 
-MUST = [
-    "platform-application",
-    "com.apple.private.security.no-sandbox",
-    "get-task-allow",
-]
+# 三个二进制各自该有什么，跟上游 TrollStore.tipa 里实测的结果一致
+ROLES = {
+    "main": ["platform-application", "com.apple.private.security.no-sandbox", "get-task-allow"],
+    "helper": ["platform-application", "get-task-allow"],
+    "jit": ["platform-application", "com.apple.private.security.no-sandbox"],
+}
+DEFAULT_ROLE = "main"
 
 LC_CODE_SIGNATURE = 0x1D
 CSSLOT_ENTITLEMENTS = 5
@@ -48,19 +50,24 @@ def read_entitlements(path):
 
 def main() -> int:
     path = sys.argv[1]
+    role = sys.argv[2] if len(sys.argv) > 2 else DEFAULT_ROLE
+    if role not in ROLES:
+        print("::error::未知角色 %s，可选：%s" % (role, list(ROLES)))
+        return 1
+    must = ROLES[role]
     ents = read_entitlements(path)
     if ents is None:
         print("::error::%s 没有代码签名或没有 entitlements" % path)
         print("::error::主程序没签上，装到巨魔上就是个普通沙盒 App")
         return 1
-    print("entitlements 共 %d 项：" % len(ents))
+    print("[%s] entitlements 共 %d 项：" % (role, len(ents)))
     for key in sorted(ents):
         print("    %s = %s" % (key, ents[key]))
-    missing = [k for k in MUST if k not in ents]
+    missing = [k for k in must if k not in ents]
     if missing:
         print("::error::缺关键 entitlement: %s" % missing)
         return 1
-    print("巨魔签名 OK：platform-application + no-sandbox + get-task-allow 齐了")
+    print("[%s] 巨魔签名 OK，该有的 %d 项都在：%s" % (role, len(must), ", ".join(must)))
     return 0
 
 

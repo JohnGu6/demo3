@@ -33,7 +33,7 @@ rsync -pvtrlL --delete --exclude "XUL" --exclude "*.dylib" --exclude "Test*" --e
 
 # bundle the built-in qianchuan extension (native panel data layer)
 QIANCHUAN_SRC="${SRCROOT}/Reynard/Resources/extensions/qianchuan"
-QIANCHUAN_DEST="${GECKOVIEW_FW_FRAMEWORKS}/browser/app/extensions/qianchuan"
+QIANCHUAN_DEST="${GECKOVIEW_FW_FRAMEWORKS}/extensions/qianchuan"
 if [ -d "${QIANCHUAN_SRC}" ]; then
 	mkdir -p "$(dirname "${QIANCHUAN_DEST}")"
 	rm -rf "${QIANCHUAN_DEST}"

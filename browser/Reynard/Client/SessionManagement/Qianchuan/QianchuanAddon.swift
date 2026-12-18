@@ -31,8 +31,15 @@ enum QianchuanAddon {
         // addon(byID:) 返回 Addon?，try? 在 Swift 5 起会把双层可选压平，
         // 所以这里直接绑成 Addon，不能再解一次。
         if let existing = try? await AddonRuntime.shared.addon(byID: extensionID) {
-            if !existing.metaData.enabled {
-                _ = try? await AddonRuntime.shared.enable(existing, source: .app)
+            if existing.metaData.enabled {
+                QianchuanController.shared.setExtensionStatus("扩展：已安装并启用")
+                return
+            }
+            do {
+                _ = try await AddonRuntime.shared.enable(existing, source: .app)
+                QianchuanController.shared.setExtensionStatus("扩展：已安装，本次已启用")
+            } catch {
+                QianchuanController.shared.setExtensionStatus("扩展已安装但启用失败：\(error.localizedDescription)")
             }
             return
         }
@@ -43,8 +50,10 @@ enum QianchuanAddon {
                 id: extensionID
             )
             _ = try? await AddonRuntime.shared.enable(addon, source: .app)
+            QianchuanController.shared.setExtensionStatus("扩展：刚装好并启用")
             NSLog("Qianchuan: 内置扩展已就绪 %@", addon.id)
         } catch {
+            QianchuanController.shared.setExtensionStatus("扩展安装失败：\(error.localizedDescription)")
             NSLog("Qianchuan: 内置扩展安装失败 %@", "\(error)")
         }
     }

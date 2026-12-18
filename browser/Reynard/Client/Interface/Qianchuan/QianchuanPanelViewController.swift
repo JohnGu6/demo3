@@ -305,9 +305,10 @@ final class QianchuanPanelViewController: UIViewController {
         }
 
         if !controller.query(for: session, days: days, bidType: bidType) {
+            let status = controller.extensionStatus
             let alert = UIAlertController(
                 title: "页面还没连上",
-                message: "先在地址栏打开千川的「计划」页面，等页面加载完（地址栏出现 qianchuan.jinritemai.com），再点查询。",
+                message: "先在地址栏打开千川的「计划」页面，等页面加载完（地址栏出现 qianchuan.jinritemai.com），再点查询。\n\n当前状态：\(status)",
                 preferredStyle: .alert
             )
             alert.addAction(UIAlertAction(title: "好", style: .default))
@@ -431,9 +432,12 @@ final class QianchuanPanelViewController: UIViewController {
 
         let plans = onlyRunning ? snapshot.plans.filter { $0.isRunning } : snapshot.plans
         if plans.isEmpty {
-            let hint = snapshot.plans.isEmpty
+            var hint = snapshot.plans.isEmpty
                 ? "还没数据：在千川「计划」页点一次「计划」按钮，抓一次接口，再回点「查询计划」。"
                 : "没有投放中的计划。"
+            if !controller.isConnected(session) {
+                hint = "\(controller.extensionStatus)\n（面板和页面之间还没建立通道）\n\n" + hint
+            }
             sections.append(Section(title: "计划", rows: [.placeholder(hint)]))
         } else {
             sections.append(Section(
