@@ -309,6 +309,25 @@ jobs:
       - name: 编 App（不签名）
         run: |
           set -euo pipefail
+          # 上游的资源目录是 SF Symbols 7 导出的（SVG 里带 motion / variable 样式），
+          # 模板格式 7.0；Xcode 16.4 的 actool 只认到 6.0，会在
+          # CompileAssetCatalogVariant 阶段直接报错。镜像里装了 Xcode 26.x，
+          # 换过去即可 —— 只影响这一步，引擎头文件的生成仍然走默认的 16.4。
+          XC=""
+          for v in 26.3 26.2 26.1.1 26.0.1; do
+            if [ -d "/Applications/Xcode_${v}.app" ]; then
+              XC="/Applications/Xcode_${v}.app/Contents/Developer"
+              break
+            fi
+          done
+          if [ -n "${XC}" ]; then
+            export DEVELOPER_DIR="${XC}"
+            echo "用这个 Xcode：${XC}"
+          else
+            echo "::warning::镜像里没有 Xcode 26.x，回落默认 Xcode（资源目录可能编不过）"
+          fi
+          xcodebuild -version
+          echo "iOS SDK：$(xcrun --sdk iphoneos --show-sdk-version)"
           cd browser
           if xcodebuild \
                -project Reynard.xcodeproj \
