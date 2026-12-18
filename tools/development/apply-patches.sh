@@ -38,7 +38,7 @@ while IFS= read -r p; do
 	fi
 done < <(find "$PATCH_DIR" -name '*.patch' | sort)
 
-echo "补丁：共 $total，成功 $ok，失败 $failed"
+echo "补丁：共 ${total} 个，成功 ${ok} 个，失败 ${failed} 个"
 
 if [ "$failed" -ne 0 ]; then
 	exit 1
