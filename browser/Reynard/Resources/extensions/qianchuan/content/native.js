@@ -30,6 +30,8 @@
     roi: 'plan:roi',
     update: 'plan:update',
     delete: 'plan:delete',
+    pause: 'plan:pause',
+    start: 'plan:start',
     apiList: 'api:list',
     apiRun: 'api:run',
     logsList: 'logs:list',

@@ -96,8 +96,19 @@ function fakePage(msg) {
     return { ok: true, http: 200, json: { status_code: 0, data: {} }, text: '{"status_code":0}' };
   }
   if (url.includes('batch_update_operation')) {
-    current.adDeliveryName = '已删除';
-    return { ok: true, http: 200, json: { status_code: 0, data: { results: [{ flag: true }] } }, text: '{}' };
+    const body = JSON.parse(msg.body);
+    if (body.optType === 2) current.adDeliveryName = '已暂停';
+    else if (body.optType === 1) current.adDeliveryName = '投放中';
+    else current.adDeliveryName = '已删除';
+    return {
+      ok: true,
+      http: 200,
+      json: {
+        status_code: 0,
+        data: { results: (body.objects || []).map((item) => ({ flag: true, object: { objectId: item.objectID } })) }
+      },
+      text: '{}'
+    };
   }
   if (url.includes('list-required')) {
     return {
@@ -179,10 +190,25 @@ function ok(name) {
   assert.strictEqual(updBody.boundUserID, 'U1');
   ok('改预算：先读详情再整包提交 ad/update');
 
+  const pause = await send({ type: 'plan:pause', ids: ['7001'] });
+  assert.strictEqual(pause.ok, true, JSON.stringify(pause));
+  const pauseReq = pageRequests.filter((r) => r.url.includes('batch_update_operation')).pop();
+  const pauseBody = JSON.parse(pauseReq.body);
+  assert.strictEqual(pauseBody.optType, 2);
+  assert.strictEqual(pauseBody.isBatch, true);
+  assert.match(pause.text, /已暂停|成功/);
+  ok('暂停：batch_update_operation optType 2 + isBatch，回读已是暂停');
+
+  const resume = await send({ type: 'plan:start', ids: ['7001'] });
+  assert.strictEqual(resume.ok, true, JSON.stringify(resume));
+  const startReq = pageRequests.filter((r) => r.url.includes('batch_update_operation')).pop();
+  assert.strictEqual(JSON.parse(startReq.body).optType, 1);
+  ok('开启：batch_update_operation optType 1，回读已回投放中');
+
   const del = await send({ type: 'plan:delete', ids: ['7001', '7002'] });
   assert.strictEqual(del.ok, true, JSON.stringify(del));
   assert.match(del.text, /已删除/);
-  const delReq = pageRequests.find((r) => r.url.includes('batch_update_operation'));
+  const delReq = pageRequests.filter((r) => r.url.includes('batch_update_operation')).pop();
   assert.strictEqual(JSON.parse(delReq.body).optType, 3);
   assert.strictEqual(JSON.parse(delReq.body).objects.length, 2);
   ok('删除：batch_update_operation optType 3');
@@ -249,6 +275,27 @@ function ok(name) {
   assert.strictEqual(pageRow.ok, true, JSON.stringify(pageRow));
   assert.ok(check.rows.some((r) => r.key === 'tpl:post'), '写接口要单独报个数');
   ok('自检：页面/签名/列表/详情/日志 + 写接口只报数');
+
+  // 页面加载时那一串 xx/list-required 不能冒充「计划列表」的签名
+  vm.runInContext('capture = null;', sandbox);
+  await send({ type: 'captured', url: '/ad/api/pmc/v1/uni-promotion/material/list-required?aavid=1234567890', body: '{"materialPage":1}', method: 'POST' });
+  assert.strictEqual(vm.runInContext('capture === null', sandbox), true, 'material/list-required 不该覆盖计划列表签名');
+  const tplPaths = await send({ type: 'api:list' });
+  assert.ok(tplPaths.items.some((it) => it.path.indexOf('material/list-required') >= 0), '它应该进模板池');
+  ok('签名认路：只有 ad/list-required 才算计划列表');
+
+  // 模板池满了先淘汰余额/通知这类无关接口，改数据的必须留
+  const trim = vm.runInContext(`
+    (function () {
+      const list = [{ path: '/ad/api/creation/v1/ad/update', url: '/ad/api/creation/v1/ad/update?aavid=1', body: '{}', method: 'POST', at: 1 }];
+      for (let i = 0; i < 200; i++) list.push({ path: '/ad/api/v1/account/x' + i, url: '/ad/api/v1/account/x' + i, body: '{}', method: 'GET', at: 1 });
+      trimApis(list);
+      return { len: list.length, hasKeep: list.some(function (e) { return e.path === '/ad/api/creation/v1/ad/update'; }) };
+    })()
+  `, sandbox);
+  assert.ok(trim.len <= 120, '池子上限 120，实际 ' + trim.len);
+  assert.strictEqual(trim.hasKeep, true, '改数据的模板被淘汰了');
+  ok('模板池：120 条上限，先丢无关接口');
 
   console.log('\n' + passed + ' 组用例全部通过');
 })().catch((error) => {

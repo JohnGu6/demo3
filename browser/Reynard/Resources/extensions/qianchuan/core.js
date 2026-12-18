@@ -304,6 +304,15 @@
   var BATCH_ROI_MAX = 10;
   var BUDGET_SCALE = 100000;
   var MIN_BUDGET_DELTA = 100;
+  /* 三个 optType 都是 2026-12-18 在真实千川列表上点出来的，不是猜的：
+   *   1 开启（批量条「开启」，确认后直接发；计划已暂停时点）
+   *   2 暂停（批量条「暂停」→「确定要暂停N条计划吗?」→ 确认）
+   *   3 删除（「更多 → 删除」）
+   * 请求体固定是 {"objects":[{"objectID":..,"type":1}],"optType":N,"isBatch":true}，
+   * 返回 {"data":{"results":[{"flag":true,"object":{...}}]},"status_code":0}，
+   * 所以只看 HTTP 200 会误判：必须逐条看 results[].flag。 */
+  var OPT_RESUME = 1;
+  var OPT_PAUSE = 2;
   var OPT_DELETE = 3;
 
   /** 预算：页面用 1/100000 元的整数串，300 元 → "30000000"。 */
@@ -432,7 +441,7 @@
     };
   }
 
-  /** 批量操作：optType 3 = 删除（网页「更多 → 删除」抓到的口径）。 */
+  /** 批量操作：1 开启 / 2 暂停 / 3 删除，body 与网页端逐字一致（含 isBatch）。 */
   function batchOperationBody(ids, optType) {
     var objects = [];
     var seen = Object.create(null);
@@ -443,7 +452,36 @@
       objects.push({ objectID: text, type: 1 });
     });
     if (!objects.length) throw new Error('没有选中计划');
-    return { objects: objects, optType: optType === undefined ? OPT_DELETE : optType };
+    return { objects: objects, optType: optType === undefined ? OPT_DELETE : optType, isBatch: true };
+  }
+
+  /** 逐条解析批量回执：data.results[].flag 才是真结果。 */
+  function batchResults(payload, ids) {
+    var data = payload && payload.data ? payload.data : {};
+    var results = Array.isArray(data.results) ? data.results : [];
+    var flags = Object.create(null);
+    var errors = Object.create(null);
+    results.forEach(function (item) {
+      if (!item || typeof item !== 'object') return;
+      var target = item.object || {};
+      var id = String(target.objectId || target.objectID || '');
+      if (!id) return;
+      flags[id] = item.flag === true;
+      var message = item.message || item.errorMsg || item.toast;
+      if (message) errors[id] = String(message);
+    });
+    var wanted = (ids || []).map(function (id) { return String(id); });
+    var lines = wanted.map(function (id) {
+      if (flags[id] === true) return id + ' 成功';
+      if (flags[id] === false) return id + ' 失败' + (errors[id] ? '（' + errors[id] + '）' : '');
+      return id + ' 无回执';
+    });
+    return {
+      flags: flags,
+      errors: errors,
+      lines: lines,
+      ok: wanted.every(function (id) { return flags[id] === true; })
+    };
   }
 
   function logQuery(id, aavid, days, pageSize) {
@@ -525,12 +563,15 @@
     BATCH_ROI_MAX: BATCH_ROI_MAX,
     BUDGET_SCALE: BUDGET_SCALE,
     MIN_BUDGET_DELTA: MIN_BUDGET_DELTA,
+    OPT_RESUME: OPT_RESUME,
+    OPT_PAUSE: OPT_PAUSE,
     OPT_DELETE: OPT_DELETE,
     budgetRaw: budgetRaw,
     budgetYuan: budgetYuan,
     roiBody: roiBody,
     buildUpdateBody: buildUpdateBody,
     batchOperationBody: batchOperationBody,
+    batchResults: batchResults,
     logQuery: logQuery,
     parseDetail: parseDetail,
     logRows: logRows,

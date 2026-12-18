@@ -268,7 +268,7 @@ extension QianchuanConsoleViewController: UITableViewDataSource, UITableViewDele
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
         section == sections.count - 1
-            ? "点任意一条接口可以改请求体再发一次（重放）。最多保留 40 条，新的在最前。"
+            ? "点任意一条接口可以改请求体再发一次（重放）。最多保留 120 条，动手改数据的接口优先留，新的在最前。"
             : nil
     }
 

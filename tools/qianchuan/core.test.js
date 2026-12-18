@@ -148,8 +148,34 @@ ok('batchOperationBody 删除口径', () => {
   const body = QC.batchOperationBody(['1', '2', '2']);
   eqJson(body, {
     objects: [{ objectID: '1', type: 1 }, { objectID: '2', type: 1 }],
-    optType: 3
+    optType: 3,
+    isBatch: true
   });
+});
+
+ok('batchOperationBody 启停口径', () => {
+  eqJson(QC.batchOperationBody(['7001'], QC.OPT_PAUSE), {
+    objects: [{ objectID: '7001', type: 1 }],
+    optType: 2,
+    isBatch: true
+  });
+  eqJson(QC.batchOperationBody(['7001'], QC.OPT_RESUME), {
+    objects: [{ objectID: '7001', type: 1 }],
+    optType: 1,
+    isBatch: true
+  });
+});
+
+ok('batchResults 只认 results[].flag', () => {
+  const reply = QC.batchResults(
+    { status_code: 0, data: { results: [{ flag: true, object: { objectId: 'a' } }, { flag: false, object: { objectId: 'b' }, message: '计划已删除' }] } },
+    ['a', 'b', 'c']
+  );
+  assert.strictEqual(reply.ok, false);
+  assert.strictEqual(reply.flags.a, true);
+  assert.strictEqual(reply.flags.b, false);
+  assert.strictEqual(reply.errors.b, '计划已删除');
+  assert.match(reply.lines.join('|'), /c 无回执/);
 });
 
 // ---------- 详情归一化

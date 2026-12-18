@@ -133,6 +133,22 @@ function decodeBody(requestBody) {
 
 let apiCache = null;
 
+// 只有这一个才是「计划列表」的签名请求。网页上还有 material/list-required、
+// list-summary 等一串同样带 list-required 的接口，早先按子串判断会被它们覆盖，
+// 结果查询和自检用的签名对不上号 → 改成按完整路径认。
+const PLAN_LIST_PATH = '/ad/api/pmc/v1/uni-promotion/ad/list-required';
+const MAX_TEMPLATES = 120;
+// 这些路径是真正会动手改数据的，模板池满了也先留着
+const KEEP_PATH = /(update_uni_promotion_roi|\/ad\/update$|batch_update_operation|ad-detail-plus|ad-detail-basic|get_opt_log|get_uni_prom_roi_opt_log|common\/statQuery|getUserConfAndDataSet|ad\/list-required|material\/list-required|shop-prom\/get-ad-info|pmc\/v1\/ad\/product\/list|ad\/create)/;
+
+function pathOf(url) {
+  return String(url || '').split('?')[0];
+}
+
+function isPlanList(url) {
+  return pathOf(url) === PLAN_LIST_PATH;
+}
+
 async function loadApis() {
   if (apiCache) return apiCache;
   const stored = await api.storage.local.get(K_APIS);
@@ -142,17 +158,28 @@ async function loadApis() {
 
 async function rememberApi(url, body, method) {
   if (!body || body.length > 20000) return;
-  const path = url.split('?')[0];
+  const path = pathOf(url);
   const verb = String(method || 'POST').toUpperCase();
   const list = await loadApis();
   const index = list.findIndex((entry) => entry.path === path && (entry.method || 'POST') === verb);
   if (index >= 0) list.splice(index, 1);
   list.unshift({ path, url, body, method: verb, at: Date.now() });
-  while (list.length > 40) list.pop();
+  trimApis(list);
   apiCache = list;
   await api.storage.local.set({ [K_APIS]: list });
   if (index < 0) log('info', 'api', '捕获接口 ' + verb + ' ' + path);
   post({ type: 'apis', count: list.length });
+}
+
+// 页面一加载就会撒出去几十个跟投放无关的接口（余额、通知、押金…），
+// 池子满了不能把它们留下、把改计划的挤掉。
+function trimApis(list) {
+  if (list.length <= MAX_TEMPLATES) return list;
+  for (let i = list.length - 1; i >= 0 && list.length > MAX_TEMPLATES; i--) {
+    if (!KEEP_PATH.test(list[i].path)) list.splice(i, 1);
+  }
+  while (list.length > MAX_TEMPLATES) list.pop();
+  return list;
 }
 
 /* ---------------------------------------------------------------- 捕获 */
@@ -169,7 +196,8 @@ api.webRequest.onBeforeRequest.addListener(
     if (details.url.includes('/ad/api/')) {
       rememberApi(details.url, body, details.method);
     }
-    if (!details.url.includes('list-required')) return undefined;
+    if (!isPlanList(details.url)) return undefined;
+    const changed = !capture || capture.url !== details.url || capture.body !== body;
     capture = {
       url: details.url,
       body,
@@ -178,8 +206,10 @@ api.webRequest.onBeforeRequest.addListener(
       tabId: details.tabId
     };
     api.storage.local.set({ [K_CAPTURE]: capture });
-    log('info', 'capture', '计划列表请求已捕获（' + body.length + ' 字节）');
-    post({ type: 'capture', at: capture.at }, details.tabId);
+    if (changed) {
+      log('info', 'capture', '计划列表请求已捕获（' + body.length + ' 字节）');
+      post({ type: 'capture', at: capture.at }, details.tabId);
+    }
     return undefined;
   },
   { urls: [ORIGIN], types: ['xmlhttprequest', 'other'] },
@@ -188,7 +218,7 @@ api.webRequest.onBeforeRequest.addListener(
 
 api.webRequest.onBeforeSendHeaders.addListener(
   (details) => {
-    if (!details.url.includes('list-required')) return {};
+    if (!isPlanList(details.url)) return {};
     const picked = {};
     (details.requestHeaders || []).forEach((header) => {
       if (!HOP_HEADERS.test(header.name)) picked[header.name] = header.value;
@@ -241,9 +271,20 @@ async function replayPage(tabId, url, body) {
   return response.data;
 }
 
+// 查询/自检都从这里拿计划列表的签名：优先精确命中的捕获，其次模板池里同路径的那条，
+// 最后才退回旧捕获（老版本可能存成了 material/list-required，自检会把这种错报出来）。
+async function planListSource() {
+  const cap = await cachedCapture();
+  if (cap && isPlanList(cap.url)) return cap;
+  const list = await loadApis();
+  const tpl = list.find((item) => item.path === PLAN_LIST_PATH && item.url && item.body);
+  if (tpl) return { url: tpl.url, body: tpl.body, at: tpl.at, from: 'template' };
+  return cap;
+}
+
 async function runQuery(options) {
   if (running) throw new Error('正在查询中');
-  const cap = await cachedCapture();
+  const cap = await planListSource();
   if (!cap) {
     throw new Error('还没捕获到计划接口：在千川页面点一下「计划」或「全域推广」，再点查询');
   }
@@ -444,6 +485,34 @@ async function deletePlans(tabId, aavid, ids) {
   return { ok, text: '提交删除 ' + ids.length + ' 条\n' + lines.join('\n') };
 }
 
+/** 启停：optType 1 开启 / 2 暂停。回执逐条看 flag，再回读详情确认状态真的翻了。 */
+async function setPlansState(tabId, aavid, ids, optType) {
+  const pause = Number(optType) === QC.OPT_PAUSE;
+  const body = JSON.stringify(QC.batchOperationBody(ids, optType));
+  const url = QC.PATHS.batch + '?aavid=' + encodeURIComponent(aavid);
+  const payload = await fetchJson(tabId, url, 'POST', body);
+  const result = QC.batchResults(payload, ids);
+  const lines = result.lines.slice();
+  let ok = result.ok;
+  // 平台可能先回 flag、状态稍后才翻，所以只把「回读还停着」记成没过
+  for (const id of ids) {
+    if (result.flags[id] !== true) continue;
+    try {
+      const after = QC.parseDetail(await fetchPlanDetail(tabId, aavid, id));
+      const state = after.status || '';
+      const good = pause ? state.indexOf('暂停') >= 0 : state.indexOf('投放中') >= 0;
+      if (!good) {
+        ok = false;
+        lines.push(id + ' 回读仍是「' + state + '」');
+      }
+    } catch (error) {
+      lines.push(id + ' 回读失败：' + errorText(error));
+    }
+  }
+  log(ok ? 'info' : 'error', pause ? 'pause' : 'start', (pause ? '暂停 ' : '开启 ') + ids.join(',') + '：' + lines.join('；'));
+  return { ok, text: (pause ? '暂停 ' : '开启 ') + ids.length + ' 条\n' + lines.join('\n') };
+}
+
 async function loadPlanLogs(tabId, aavid, id, days) {
   const params = QC.logQuery(id, aavid, days);
   const query = Object.keys(params).map((key) => encodeURIComponent(key) + '=' + encodeURIComponent(params[key])).join('&');
@@ -504,8 +573,9 @@ async function capturePage(tabId, aavid, reload) {
     log('info', 'capture', '已刷新当前页面，等它自己把接口重新发一遍');
   }
   const list = await loadApis();
+  const href = info.href.length > 90 ? info.href.slice(0, 90) + '…' : info.href;
   const text =
-    '当前页面 ' + (info.href || '(读不到地址)') +
+    '当前页面 ' + (href || '(读不到地址)') +
     ' · aavid ' + (aavid || '无') +
     ' · 已捕获接口 ' + list.length + ' 个';
   log(list.length ? 'info' : 'warn', 'capture', text);
@@ -581,11 +651,25 @@ async function runCheck(tabId, aavid) {
     return info.href;
   });
 
-  const cap = await cachedCapture();
+  const source = await planListSource();
+  const cap = source && isPlanList(source.url) ? source : null;
   if (!cap) {
-    push('capture', '计划列表签名', false, '还没捕获到 list-required：先在千川点开「计划」列表');
+    push(
+      'capture',
+      '计划列表签名',
+      false,
+      source
+        ? '捕获到的不是计划列表接口（' + pathOf(source.url) + '），到千川点一次「计划」让它重发'
+        : '还没捕获到 list-required：先在千川点开「计划」列表'
+    );
   } else {
-    push('capture', '计划列表签名', true, '已捕获 · ' + new Date(cap.at).toLocaleTimeString(), 0);
+    push(
+      'capture',
+      '计划列表签名',
+      true,
+      (source.from === 'template' ? '模板池里的签名 · ' : '已捕获 · ') + new Date(cap.at).toLocaleTimeString(),
+      0
+    );
   }
 
   let planId = await firstPlanId();
@@ -612,7 +696,11 @@ async function runCheck(tabId, aavid) {
   });
 
   const templates = await loadApis();
-  const gets = templates.filter((item) => (item.method || 'POST') === 'GET').slice(0, 5);
+  // 页面一加载就撒一堆余额/通知类 GET，抽样要挑跟投放有关的，别把名额浪费在它们身上
+  const gets = templates
+    .filter((item) => (item.method || 'POST') === 'GET' && item.url)
+    .sort((a, b) => (KEEP_PATH.test(b.path) ? 1 : 0) - (KEEP_PATH.test(a.path) ? 1 : 0))
+    .slice(0, 5);
   for (const item of gets) {
     await timed('tpl:' + item.path, 'GET 模板 ' + item.path, async () => {
       const reply = await runApi(tabId, aavid, { path: item.path, method: 'GET' });
@@ -620,12 +708,35 @@ async function runCheck(tabId, aavid) {
       return 'HTTP ' + reply.http;
     });
   }
+  // 数据接口是 POST 但只读，正好用来验证「POST 能不能发出去」，不会改任何东西
+  await timed('stat', '数据接口 POST', async () => {
+    const tpl = templates.find((item) => /common\/statQuery/.test(item.path || '') && item.body);
+    if (!tpl) throw new Error('还没有 statQuery 模板：在千川打开一次计划的「数据」让它自己发一次');
+    const reply = await runApi(tabId, aavid, { path: tpl.path, method: 'POST', body: tpl.body });
+    if (!reply.ok) throw new Error('HTTP ' + reply.http + ' ' + reply.text.slice(0, 80));
+    return 'HTTP ' + reply.http + ' · ' + reply.text.length + ' 字节';
+  });
+
   const posts = templates.filter((item) => (item.method || 'POST') === 'POST');
   if (posts.length) {
     push('tpl:post', '写操作模板', true, posts.length + ' 个（不自动试跑，避免真改数据）', 0);
   }
+  // 启停口径是 2026-12-18 在真实列表上点出来的，这里只核对常量和模板，绝不真发
+  const batchTpl = templates.find((item) => /batch_update_operation/.test(item.path || ''));
+  push(
+    'opt',
+    '启停口径',
+    true,
+    '暂停 optType ' + QC.OPT_PAUSE + ' / 开启 optType ' + QC.OPT_RESUME +
+      (batchTpl ? ' · 已有批量模板' : ' · 还没有批量模板（点一次暂停/开启就会记下来）'),
+    0
+  );
 
   const passed = rows.filter((row) => row.ok).length;
+  // 只报总分等于没说：把挂掉的那几行连同原因写进日志，手机上复制出来就能定位
+  rows
+    .filter((row) => !row.ok)
+    .forEach((row) => log('warn', 'check', '❌ ' + row.label + ' · ' + row.detail));
   log(passed === rows.length ? 'info' : 'warn', 'check', '接口自检 ' + passed + '/' + rows.length + ' 通过');
   return rows;
 }
@@ -638,14 +749,16 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   // 页面钩子抓到的请求（content script 转过来的），和 webRequest 那条路互为备份
   if (msg.type === 'captured') {
     if (!msg.url || !msg.body) return undefined;
-    if (!msg.url.includes('list-required')) {
+    if (!isPlanList(msg.url)) {
       // 不是计划列表，但也是 /ad/api/ 的签名请求 → 存成模板，接口控制台能重放
       if (String(msg.url).includes('/ad/api/')) {
         rememberApi(String(msg.url), String(msg.body), msg.method);
       }
       return undefined;
     }
-    if (capture && capture.url === msg.url && capture.body === msg.body && Date.now() - capture.at < 1500) {
+    if (capture && capture.url === msg.url && capture.body === msg.body) {
+      // 同样的请求又发了一遍（翻页、切 tab），刷个时间就行，不重复写日志
+      capture.at = Date.now();
       return undefined;
     }
     capture = {
@@ -718,6 +831,15 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'plan:delete') {
     currentTabAndAavid()
       .then(({ tab, aavid }) => deletePlans(tab.id, aavid, msg.ids || []))
+      .then((reply) => sendResponse({ ok: reply.ok, text: reply.text }))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'plan:pause' || msg.type === 'plan:start') {
+    const optType = msg.type === 'plan:pause' ? QC.OPT_PAUSE : QC.OPT_RESUME;
+    currentTabAndAavid()
+      .then(({ tab, aavid }) => setPlansState(tab.id, aavid, msg.ids || [], optType))
       .then((reply) => sendResponse({ ok: reply.ok, text: reply.text }))
       .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
     return true;

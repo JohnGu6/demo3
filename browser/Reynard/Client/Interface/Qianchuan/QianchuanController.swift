@@ -268,6 +268,12 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
         port.postMessage(["action": "delete", "args": ["ids": ids]])
     }
 
+    /// 启停计划：走网页自己的批量接口（暂停 optType 2 / 开启 optType 1，实抓口径）。
+    func setPlanState(for session: GeckoSession?, ids: [String], pause: Bool) {
+        guard let port = port(for: session) else { return }
+        port.postMessage(["action": pause ? "pause" : "start", "args": ["ids": ids]])
+    }
+
     func loadTemplates(for session: GeckoSession?) {
         guard let port = port(for: session) else { return }
         port.postMessage(["action": "apiList"])
@@ -429,7 +435,7 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
             let id = (data?["id"] as? String) ?? ""
             onLogs?(id, rows, ok ? nil : (error.isEmpty ? "日志读取失败" : error))
 
-        case "roi", "update", "delete":
+        case "roi", "update", "delete", "pause", "start":
             let text = (data?["text"] as? String) ?? (ok ? "已提交" : error)
             if action == "update", let row = data.flatMap({ Self.object($0["detail"]) }) {
                 let info = Self.detailInfo(row)

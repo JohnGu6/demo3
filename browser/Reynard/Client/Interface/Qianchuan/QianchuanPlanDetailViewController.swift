@@ -129,6 +129,19 @@ final class QianchuanPlanDetailViewController: UIViewController {
         }
         sections.append(Section(title: "计划", rows: infoRows))
 
+        // 启停入口：专门一行，点之前先弹确认，别跟删除混在「危险操作」里
+        var stateRows: [Row] = []
+        if let detail {
+            if detail.status.contains("暂停") {
+                stateRows.append(.action(title: "继续投放", subtitle: "走批量开启接口（optType 1），提交后回读状态", destructive: false))
+            } else {
+                stateRows.append(.action(title: "暂停投放", subtitle: "走批量暂停接口（optType 2），暂停后不再消耗", destructive: false))
+            }
+        } else {
+            stateRows.append(.placeholder("状态还没读到，先等详情返回"))
+        }
+        sections.append(Section(title: "投放控制", rows: stateRows))
+
         sections.append(Section(title: "改参数", rows: [
             .action(title: "改 ROI 目标", subtitle: "走批量 ROI 接口，逐条回执", destructive: false),
             .action(title: "改预算", subtitle: "读详情整包提交，单次调整不少于 100 元", destructive: false),
@@ -323,12 +336,31 @@ extension QianchuanPlanDetailViewController: UITableViewDataSource, UITableViewD
             }
         case "改计划名称":
             askName(current: info?.name ?? planName)
+        case "暂停投放":
+            confirmState(pause: true)
+        case "继续投放":
+            confirmState(pause: false)
         case "读取今天的操作日志":
             controller.loadLogs(for: session, id: planID, days: 1)
             showToast("读取中…")
         default:
             break
         }
+    }
+
+    /// 暂停/继续都要二次确认：这是真能停掉钱的操作。
+    private func confirmState(pause: Bool) {
+        let title = pause ? "暂停投放" : "继续投放"
+        let body = pause
+            ? "暂停后这条计划立即停止投放，重新开启需要手动点「继续投放」。\n\n" + planName
+            : "继续投放会让计划重新开始跑量，注意预算和 ROI 目标。\n\n" + planName
+        let alert = UIAlertController(title: title, message: body, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel))
+        alert.addAction(UIAlertAction(title: title, style: pause ? .destructive : .default) { _ in
+            self.controller.setPlanState(for: self.session, ids: [self.planID], pause: pause)
+            self.showToast("已提交，等回执…")
+        })
+        present(alert, animated: true)
     }
 
     private func subtitleCell(_ identifier: String) -> UITableViewCell {
