@@ -76,7 +76,7 @@ jobs:
           grep -q "^import GeckoView" "${ADDON}" || { echo "::error::${ADDON} 缺 import GeckoView（旧版）"; fail=1; }
           grep -q "let existing = cached" "${ADDON}" && { echo "::error::${ADDON} 还是双层可选绑定（旧版）"; fail=1; }
           grep -q "deinit" "${PANEL}" && { echo "::error::${PANEL} 还有 deinit 访问 @MainActor 属性（旧版）"; fail=1; }
-          grep -q "obsoleted: 1, message:" "${BLUR}" && { echo "::error::${BLUR} 还有 @available(swift, obsoleted:) 注解（旧版）"; fail=1; }
+          grep -q "ObjCGradientSizing" "${BLUR}" && { echo "::error::${BLUR} 还带着没人用的 ObjC 桥接类（旧版）"; fail=1; }
 
           [ "${fail}" -eq 0 ] || { echo "::error::仓库里的源码和交付包不一致，先整包重新上传再跑"; exit 1; }
           echo "源码对齐：3 个文件都是这一版"
