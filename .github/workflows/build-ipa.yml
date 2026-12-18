@@ -181,6 +181,20 @@ jobs:
           done
           du -sh "${DIST}/bin"
 
+      - name: 补齐仓库自带的生成头
+        run: |
+          set -euo pipefail
+          # mach build export 会现生成 dist/include/ErrorList.h，但这个文件
+          # 在 Actions 缓存里来回一趟会丢（实测：缓存命中后 dist/include 里就是没有），
+          # 于是仓库里放一份成品，每次构建都无条件铺回去。
+          mkdir -p "${DIST}/include"
+          for f in tools/prebuilt/*.h; do
+            [ -e "${f}" ] || continue
+            cp "${f}" "${DIST}/include/$(basename "${f}")"
+            echo "铺回 $(basename "${f}")（$(wc -l < "${f}" | tr -d ' ') 行）"
+          done
+          ls -l "${DIST}/include/ErrorList.h"
+
       - name: 检查产物
         run: |
           set -euo pipefail
