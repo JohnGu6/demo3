@@ -199,6 +199,11 @@ final class BrowserViewController: UIViewController {
         NotificationCenter.default.removeObserver(self)
     }
     
+    /// 每次启动只自动弹一次千川管家（手动关掉后不再弹，否则登录都做不了）
+    private var didAutoOpenQianchuan = false
+    /// 主界面地址：千川投放管理，登录后会自动带上账户参数
+    private let qianchuanHomeURL = "https://qianchuan.jinritemai.com/"
+    
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -222,6 +227,10 @@ final class BrowserViewController: UIViewController {
         if let startup {
             tabManager.createInitialTab(startup)
             self.startup = nil
+        }
+        // 首屏直接落在千川：空白首页对投流场景没意义，用户不需要再手输地址
+        if let tab = tabManager.selectedTab, tab.url == nil {
+            tabManager.browse(to: qianchuanHomeURL, in: tab)
         }
         tabOverview.restoreMode(TabOverview.Mode(tabMode: tabManager.selectedTabMode))
         refreshAddressBar()
@@ -272,6 +281,16 @@ final class BrowserViewController: UIViewController {
             }
             
             requestHomepageAddressBarFocus()
+        }
+        
+        // 这个 App 的主界面是千川管家：第一次进来自动把面板端上来，
+        // 用户看到的第一屏就是计划列表，而不是浏览器首页。
+        if !didAutoOpenQianchuan {
+            didAutoOpenQianchuan = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+                guard let self, self.presentedViewController == nil else { return }
+                self.showQianchuan()
+            }
         }
     }
     

@@ -543,7 +543,7 @@
       startTime: range.StartTime,
       endTime: range.EndTime,
       currentPage: '1',
-      pageSize: String(pageSize || 100),
+      pageSize: String(pageSize || 20),
       type: '1',
       aavid: String(aavid || '')
     };

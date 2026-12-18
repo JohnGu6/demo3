@@ -463,7 +463,8 @@ async function fetchJson(tabId, url, method, body) {
 
 async function fetchPlanDetail(tabId, aavid, id) {
   log('info', 'detail', '读计划详情 ' + id);
-  const url = QC.PATHS.detail + '?adid=' + encodeURIComponent(id) + '&aavid=' + encodeURIComponent(aavid);
+  // 网页端每次读详情都带 needCanDeliveryVerticalImage=1，少这个参数服务端会回页面壳（HTTP 200 但不是 JSON）
+  const url = QC.PATHS.detail + '?adid=' + encodeURIComponent(id) + '&aavid=' + encodeURIComponent(aavid) + '&needCanDeliveryVerticalImage=1';
   const payload = await fetchJson(tabId, url, 'GET');
   const detail = payload.data && payload.data.adDetailInfo ? payload.data.adDetailInfo : null;
   if (!detail) throw new Error('详情接口没有返回 adDetailInfo');

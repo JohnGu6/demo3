@@ -138,7 +138,14 @@
     const init = {
       method,
       credentials: 'include',
-      headers: { 'content-type': 'application/json' }
+      // 页面自己发 XHR 时带的就是这套头；少了 Accept，部分接口会回页面壳（HTTP 200 但 HTML）
+      headers: {
+        accept: 'application/json, text/plain, */*',
+        'content-type': 'application/json',
+        'x-requested-with': 'XMLHttpRequest'
+      },
+      referrer: location.href,
+      referrerPolicy: 'strict-origin-when-cross-origin'
     };
     if (method !== 'GET' && method !== 'HEAD' && msg.body != null && msg.body !== '') {
       init.body = String(msg.body);
@@ -167,10 +174,21 @@
       json = null;
     }
     if (!json) {
-      const hint = response.status === 401 || response.status === 403
-        ? '登录态过期了，重新扫码登录'
-        : '接口没返回 JSON（HTTP ' + response.status + '）';
-      return { ok: false, http: response.status, text: String(text).slice(0, 4000), error: hint };
+      const type = (response.headers && response.headers.get ? response.headers.get('content-type') : '') || '未知类型';
+      const body = String(text || '').trim();
+      const head = body.slice(0, 120).replace(/\s+/g, ' ');
+      const expired = response.status === 401 || response.status === 403 || /login|verify|passport/i.test(head);
+      const hint = expired
+        ? '登录态过期或触发校验：回到千川页面刷新后重新登录再试'
+        : (body
+          ? '接口回的不是 JSON（HTTP ' + response.status + ' · ' + type + '）：' + head
+          : '接口回空包（HTTP ' + response.status + ' · ' + type + '）');
+      return {
+        ok: false,
+        http: response.status,
+        text: body.slice(0, 4000),
+        error: hint
+      };
     }
     return { ok: true, http: response.status, text: String(text).slice(0, 20000), json };
   }

@@ -103,6 +103,8 @@ jobs:
           ADDON="browser/Reynard/Client/SessionManagement/Qianchuan/QianchuanAddon.swift"
           PANEL="browser/Reynard/Client/Interface/Qianchuan/QianchuanPanelViewController.swift"
           CTRL="browser/Reynard/Client/Interface/Qianchuan/QianchuanController.swift"
+          BVC="browser/Reynard/Client/Interface/BrowserViewController.swift"
+          PAGEACT="browser/Reynard/Client/Interface/BrowserViewController+PageActions.swift"
           BLUR="browser/Reynard/ThirdParty/BlurUIKit/UIKit/VariableBlurView.swift"
 
           grep -q "^import GeckoView" "${ADDON}" || { echo "::error::${ADDON} 缺 import GeckoView（旧版）"; fail=1; }
@@ -154,6 +156,20 @@ jobs:
           grep -q "function absoluteUrl" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 缺相对路径归一化"; fail=1; }
           grep -q "fetch(absoluteUrl(msg.url)" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 请求没用绝对 URL"; fail=1; }
           grep -q "捕获的请求体用不了" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 兜底没容错扁平请求体"; fail=1; }
+          # 0.7.2 起：GET 也要装成 XHR（带 Accept / referrer），否则回页面壳
+          grep -q "x-requested-with" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 没装成 XHR"; fail=1; }
+          grep -q "referrer: location.href" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 没带 referrer"; fail=1; }
+          grep -q "needCanDeliveryVerticalImage=1" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 详情少了 needCanDeliveryVerticalImage"; fail=1; }
+          # 1.4.0 起：改名千川管家 + 只突出千川（首屏直落千川、面板全屏、搜索/排序/批量）
+          grep -q "APP_DISPLAY_NAME = 千川管家" "browser/Configuration/Reynard.xcconfig" || { echo "::error::应用名没改成千川管家"; fail=1; }
+          grep -q "didAutoOpenQianchuan" "${BVC}" || { echo "::error::${BVC} 没有启动自动进千川"; fail=1; }
+          grep -q "qianchuanHomeURL" "${BVC}" || { echo "::error::${BVC} 首屏没落到千川"; fail=1; }
+          grep -q "modalPresentationStyle = .fullScreen" "${PAGEACT}" || { echo "::error::${PAGEACT} 面板不是全屏"; fail=1; }
+          grep -q "千川管家" "${PANEL}" || { echo "::error::${PANEL} 标题不是千川管家"; fail=1; }
+          grep -q "UISearchBar" "${PANEL}" || { echo "::error::${PANEL} 缺搜索"; fail=1; }
+          grep -q "批量操作" "${PANEL}" || { echo "::error::${PANEL} 缺批量入口"; fail=1; }
+          grep -q "batchDelete" "${PANEL}" || { echo "::error::${PANEL} 缺批量删除"; fail=1; }
+          grep -q "trailingSwipeActionsConfigurationForRowAt" "${PANEL}" || { echo "::error::${PANEL} 缺左滑快捷操作"; fail=1; }
           grep -q "还没捕获到接口 · 先在千川页面点一次" "${CTRL}" && { echo "::error::${CTRL} 还在让用户先去点页面"; fail=1; }
           grep -q "ListAdsModules" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺按请求体认列表"; fail=1; }
           grep -q "cmd === 'reload'" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 缺 reload 兜底"; fail=1; }

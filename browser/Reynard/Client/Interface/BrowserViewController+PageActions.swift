@@ -73,12 +73,13 @@ extension BrowserViewController {
     
     // MARK: - 千川计划
     
-    /// 千川：原生面板，数据由内置扩展通过 native port 回传。
+    /// 千川管家：原生面板，数据由内置扩展通过 native port 回传。
+    /// 全屏展示 —— 这个 App 的主界面就是它，网页退到「网页」按钮后面当登录/兜底入口。
     func showQianchuan() {
         let session = tabManager.selectedTab?.session
         let panel = QianchuanPanelViewController(session: session)
         let navigation = UINavigationController(rootViewController: panel)
-        navigation.modalPresentationStyle = .pageSheet
+        navigation.modalPresentationStyle = .fullScreen
         
         present(navigation, animated: true)
     }
