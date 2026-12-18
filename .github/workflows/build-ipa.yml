@@ -160,20 +160,25 @@ jobs:
 
           test -f "${DIST}/bin/XUL" || { echo "::error::dist/bin 里没有 XUL"; exit 1; }
           DYLIB_N="$(find "${DIST}/bin" -maxdepth 1 -name "*.dylib" | wc -l | tr -d ' ')"
-          RES_N="$(find "${DIST}/bin/res" -type f 2>/dev/null | wc -l | tr -d ' ')"
+          # 资源树是散的：res/ 只有 32 个文件（476K），大头在 chrome/ modules/ localization/
+          # 所以按"非二进制文件总数"衡量，再点名几个必须有的大件。
+          RES_N="$(find "${DIST}/bin" -type f ! -name "*.dylib" ! -name "XUL" | wc -l | tr -d ' ')"
           echo "XUL: $(du -h "${DIST}/bin/XUL" | cut -f1)"
           echo "dylib 数量: ${DYLIB_N}"
-          echo "res 文件数: ${RES_N}"
+          echo "资源树文件数: ${RES_N}"
           if [ "${DYLIB_N}" -lt 8 ]; then
             echo "::error::dylib 只有 ${DYLIB_N} 个，引擎产物不完整"
             ls -la "${DIST}/bin" | head -40
             exit 1
           fi
-          if [ "${RES_N}" -lt 100 ]; then
-            echo "::error::资源树只拷到 ${RES_N} 个文件，明显不完整"
+          if [ "${RES_N}" -lt 2000 ]; then
+            echo "::error::资源树只有 ${RES_N} 个文件（正常 2702），拷漏了"
             ls -la "${DIST}/bin" | head -40
             exit 1
           fi
+          for f in chrome.manifest application.ini greprefs.js modules res defaults chrome; do
+            [ -e "${DIST}/bin/${f}" ] || { echo "::error::资源树缺 ${f}"; exit 1; }
+          done
           du -sh "${DIST}/bin"
 
       - name: 检查产物
@@ -185,11 +190,11 @@ jobs:
           done
           echo "dist/include: $(find "$DIST/include" -type f | wc -l | tr -d ' ') 个文件"
           DYLIB_N="$(find "$DIST/bin" -maxdepth 1 -name "*.dylib" | wc -l | tr -d ' ')"
-          RES_N="$(find "$DIST/bin/res" -type f 2>/dev/null | wc -l | tr -d ' ')"
-          echo "dylib: $DYLIB_N 个 / res: $RES_N 个文件 / dist/bin 合计: $(du -sh "$DIST/bin" | cut -f1)"
+          RES_N="$(find "$DIST/bin" -type f ! -name "*.dylib" ! -name "XUL" | wc -l | tr -d ' ')"
+          echo "dylib: ${DYLIB_N} 个 / 资源树: ${RES_N} 个文件 / dist/bin 合计: $(du -sh "$DIST/bin" | cut -f1)"
           [ "$missing" -eq 0 ] || { echo "::error::上面标 缺!! 的没生成"; exit 1; }
-          [ "$DYLIB_N" -ge 8 ] || { echo "::error::dylib 只有 $DYLIB_N 个，引擎二进制不完整"; exit 1; }
-          [ "$RES_N" -ge 100 ] || { echo "::error::资源树只有 $RES_N 个文件，不完整"; exit 1; }
+          [ "${DYLIB_N}" -ge 8 ] || { echo "::error::dylib 只有 ${DYLIB_N} 个，引擎二进制不完整"; exit 1; }
+          [ "${RES_N}" -ge 2000 ] || { echo "::error::资源树只有 ${RES_N} 个文件（正常 2702），不完整"; exit 1; }
 
       - name: 校验头文件闭包
         run: |
