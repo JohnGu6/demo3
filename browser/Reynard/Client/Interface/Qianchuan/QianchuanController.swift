@@ -117,6 +117,7 @@ struct QianchuanDetailInfo {
     var createTime = ""
     var creativeCount = 0
     var productCount = 0
+    var productIDs: [String] = []
 
     var isEmpty: Bool { id.isEmpty }
 }
@@ -489,7 +490,9 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
         info.endTime = row["endTime"] as? String ?? ""
         info.createTime = row["createTime"] as? String ?? ""
         info.creativeCount = int(row["creativeCount"]) ?? 0
-        info.productCount = array(row["products"])?.count ?? 0
+        let products = array(row["products"]) ?? []
+        info.productCount = products.count
+        info.productIDs = products.compactMap { object($0)?["id"] as? String }.filter { !$0.isEmpty }
         return info
     }
 

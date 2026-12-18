@@ -107,6 +107,8 @@ final class QianchuanPanelViewController: UIViewController {
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 64
         tableView.keyboardDismissMode = .onDrag
+        tableView.separatorStyle = .none
+        tableView.register(QianchuanPlanCell.self, forCellReuseIdentifier: QianchuanPlanCell.reuseID)
 
         view.addSubview(tableView)
         NSLayoutConstraint.activate([
@@ -495,19 +497,18 @@ extension QianchuanPanelViewController: UITableViewDataSource, UITableViewDelega
             return cell
 
         case let .plan(plan):
-            let cell = subtitleCell("plan")
-            cell.textLabel?.text = plan.name
-            cell.textLabel?.textColor = .label
-            cell.detailTextLabel?.text = [
-                "消耗 " + QianchuanSnapshot.money(plan.spend),
-                "成交 " + QianchuanSnapshot.money(plan.gmv),
-                "ROI " + QianchuanSnapshot.ratio(plan.roi),
-                "目标 " + QianchuanSnapshot.ratio(plan.targetRoi),
-                plan.status,
-            ].joined(separator: " · ")
-            cell.detailTextLabel?.textColor = plan.isRunning ? .secondaryLabel : .tertiaryLabel
-            cell.selectionStyle = .default
-            cell.accessoryType = .disclosureIndicator
+            guard let cell = tableView.dequeueReusableCell(
+                withIdentifier: QianchuanPlanCell.reuseID,
+                for: indexPath
+            ) as? QianchuanPlanCell else {
+                return UITableViewCell()
+            }
+            cell.configure(plan: plan) { [weak self, weak cell] wantRunning in
+                guard let self else { return }
+                self.confirmState(plan: plan, wantRunning: wantRunning) {
+                    cell?.revertToggle()
+                }
+            }
             return cell
 
         case let .placeholder(text):
@@ -532,8 +533,27 @@ extension QianchuanPanelViewController: UITableViewDataSource, UITableViewDelega
         tableView.deselectRow(at: indexPath, animated: true)
         let row = sections[indexPath.section].rows[indexPath.row]
         guard case let .plan(plan) = row else { return }
-        let detail = QianchuanPlanDetailViewController(session: session, id: plan.id, name: plan.name)
+        let detail = QianchuanPlanDetailViewController(session: session, id: plan.id, name: plan.name, plan: plan)
         navigationController?.pushViewController(detail, animated: true)
+    }
+
+    /// 列表里的开关：先问一句，再发启停（暂停 optType 2 / 开启 optType 1）。
+    private func confirmState(plan: QianchuanPlan, wantRunning: Bool, onCancel: @escaping () -> Void) {
+        let alert = UIAlertController(
+            title: wantRunning ? "继续投放" : "暂停投放",
+            message: plan.name,
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in onCancel() })
+        alert.addAction(UIAlertAction(
+            title: wantRunning ? "继续投放" : "暂停",
+            style: wantRunning ? .default : .destructive
+        ) { [weak self] _ in
+            guard let self else { return }
+            self.controller.setPlanState(for: self.session, ids: [plan.id], pause: !wantRunning)
+            self.showToast("已提交，等回执…")
+        })
+        present(alert, animated: true)
     }
 
     private func subtitleCell(_ identifier: String) -> UITableViewCell {

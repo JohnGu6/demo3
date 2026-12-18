@@ -141,6 +141,19 @@ jobs:
           grep -q "pause: 'plan:pause'" "${EXT}/content/native.js" || { echo "::error::${EXT}/content/native.js 缺 pause 转发"; fail=1; }
           grep -q "setPlanState" "${DETAIL}" || { echo "::error::${DETAIL} 缺启停入口"; fail=1; }
           grep -q "暂停投放" "${DETAIL}" || { echo "::error::${DETAIL} 缺暂停行"; fail=1; }
+          # 1.2.1 起：原生面板 UI 照千川 App（白卡片 + 顶部开关 + 三列指标）
+          STYLE="browser/Reynard/Client/Interface/Qianchuan/QianchuanStyle.swift"
+          CELL="browser/Reynard/Client/Interface/Qianchuan/QianchuanPlanCell.swift"
+          [ -f "${STYLE}" ] || { echo "::error::缺 ${STYLE}"; fail=1; }
+          [ -f "${CELL}" ] || { echo "::error::缺 ${CELL}"; fail=1; }
+          grep -q "final class QCCard" "${STYLE}" || { echo "::error::${STYLE} 缺 QCCard"; fail=1; }
+          grep -q "final class QCRowButton" "${STYLE}" || { echo "::error::${STYLE} 缺 QCRowButton"; fail=1; }
+          grep -q "final class QCMetricView" "${STYLE}" || { echo "::error::${STYLE} 缺 QCMetricView"; fail=1; }
+          grep -q "func revertToggle" "${CELL}" || { echo "::error::${CELL} 缺开关回拨"; fail=1; }
+          grep -q "QianchuanPlanCell" "${PANEL}" || { echo "::error::${PANEL} 没用卡片单元格"; fail=1; }
+          grep -q "QCCard" "${DETAIL}" || { echo "::error::${DETAIL} 没换成卡片版式"; fail=1; }
+          grep -q "计划商品" "${DETAIL}" || { echo "::error::${DETAIL} 缺计划商品分段"; fail=1; }
+
           VER_MANIFEST=$(python3 -c "import json;print(json.load(open('${EXT}/manifest.json'))['version'])")
           VER_SWIFT=$(sed -n 's/.*bundledVersion = "\([0-9.]*\)".*/\1/p' "${ADDON}" | head -1)
           [ "${VER_MANIFEST}" = "${VER_SWIFT}" ] || { echo "::error::扩展版本不一致：manifest ${VER_MANIFEST} / Swift ${VER_SWIFT}"; fail=1; }
