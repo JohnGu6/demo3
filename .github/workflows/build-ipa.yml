@@ -63,6 +63,37 @@ jobs:
           print('自检通过：%d 个脚本，没有 $变量 紧跟中文' % len(files))
           PY
 
+      - name: 计算缓存指纹
+        id: fp
+        run: |
+          set -euo pipefail
+          FINGERPRINT="$(find patches tools/development -type f | sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-12)"
+          echo "key=prebuilt-engine-${ENGINE_VERSION}-${FINGERPRINT}-1.0.5" >> "$GITHUB_OUTPUT"
+          echo "指纹: $FINGERPRINT"
+
+      - name: 恢复引擎产物缓存
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            engine/firefox/obj-aarch64-apple-ios/dist
+            browser/Reynard/ThirdParty
+          key: ${{ steps.fp.outputs.key }}
+
+      - name: 还原被缓存覆盖的源码
+        run: |
+          set -euo pipefail
+          # 缓存里存的是 browser/Reynard/ThirdParty 整个目录 —— 里面既有编好的
+          # libidevice_ffi.a / libZIPFoundation.a（要保留），也有 BlurUIKit 的源码
+          # （会被旧版本覆盖回去）。所以恢复缓存之后，把这块的**受版本管理的文件**
+          # 还原成仓库里的版本；构建产物是未跟踪文件，不受影响。
+          BLUR="browser/Reynard/ThirdParty/BlurUIKit/UIKit/VariableBlurView.swift"
+          echo "还原前 VariableBlurView.swift：$(wc -l < "${BLUR}" | tr -d ' ') 行"
+          git checkout -- browser/Reynard/ThirdParty
+          echo "还原后 VariableBlurView.swift：$(wc -l < "${BLUR}" | tr -d ' ') 行"
+          echo "跟踪文件已回到仓库版本；编译产物保留："
+          ls -l browser/Reynard/ThirdParty/idevice browser/Reynard/ThirdParty/ZIPFoundation 2>/dev/null || true
+
       - name: 自检 · 源码是不是这一版
         run: |
           set -euo pipefail
@@ -80,23 +111,6 @@ jobs:
 
           [ "${fail}" -eq 0 ] || { echo "::error::仓库里的源码和交付包不一致，先整包重新上传再跑"; exit 1; }
           echo "源码对齐：3 个文件都是这一版"
-
-      - name: 计算缓存指纹
-        id: fp
-        run: |
-          set -euo pipefail
-          FINGERPRINT="$(find patches tools/development -type f | sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-12)"
-          echo "key=prebuilt-engine-${ENGINE_VERSION}-${FINGERPRINT}-1.0.5" >> "$GITHUB_OUTPUT"
-          echo "指纹: $FINGERPRINT"
-
-      - name: 恢复引擎产物缓存
-        id: cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            engine/firefox/obj-aarch64-apple-ios/dist
-            browser/Reynard/ThirdParty
-          key: ${{ steps.fp.outputs.key }}
 
       - name: 腾磁盘
         if: steps.cache.outputs.cache-hit != 'true'
