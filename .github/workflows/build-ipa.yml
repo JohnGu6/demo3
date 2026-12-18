@@ -119,13 +119,22 @@ jobs:
           grep -q "const ROUTES" "${EXT}/content/native.js" || { echo "::error::${EXT}/content/native.js 缺动作转发"; fail=1; }
           [ -f "${DETAIL}" ] || { echo "::error::缺 ${DETAIL}"; fail=1; }
           [ -f "${CONSOLE}" ] || { echo "::error::缺 ${CONSOLE}"; fail=1; }
+
+          # 1.1.1 起：收日志 / 捕获当前页面 / 导出接口 / 接口自检，四件事都得在
+          LOGS="browser/Reynard/Client/Interface/Qianchuan/QianchuanLogViewController.swift"
+          [ -f "${LOGS}" ] || { echo "::error::缺 ${LOGS}"; fail=1; }
+          grep -q "logs:list" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺 logs:list"; fail=1; }
+          grep -q "async function capturePage" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺 capturePage"; fail=1; }
+          grep -q "async function runCheck" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺 runCheck"; fail=1; }
+          grep -q "check:run" "${EXT}/content/native.js" || { echo "::error::${EXT}/content/native.js 缺 check:run 路由"; fail=1; }
+          grep -q "runCheck" "${CONSOLE}" || { echo "::error::${CONSOLE} 缺自检入口"; fail=1; }
           VER_MANIFEST=$(python3 -c "import json;print(json.load(open('${EXT}/manifest.json'))['version'])")
           VER_SWIFT=$(sed -n 's/.*bundledVersion = "\([0-9.]*\)".*/\1/p' "${ADDON}" | head -1)
           [ "${VER_MANIFEST}" = "${VER_SWIFT}" ] || { echo "::error::扩展版本不一致：manifest ${VER_MANIFEST} / Swift ${VER_SWIFT}"; fail=1; }
           echo "扩展版本：${VER_MANIFEST}"
 
           [ "${fail}" -eq 0 ] || { echo "::error::仓库里的源码和交付包不一致，先整包重新上传再跑"; exit 1; }
-          echo "源码对齐：3 个文件都是这一版"
+          echo "源码对齐：这一版的文件和版本号都对得上"
 
       - name: 放开内置扩展位置白名单
         run: |

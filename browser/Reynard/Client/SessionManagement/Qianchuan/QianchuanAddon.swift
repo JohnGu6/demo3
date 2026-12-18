@@ -16,7 +16,7 @@ enum QianchuanAddon {
     /// 必须和 Resources/extensions/qianchuan/manifest.json 里的 version 一致。
     /// 换了扩展代码就一起改：装过旧版的机器会先卸掉再按新资源装一次，
     /// 否则 Gecko 会一直用 profile 里缓存的老 JS，新功能点了没反应。
-    static let bundledVersion = "0.4.0"
+    static let bundledVersion = "0.4.1"
 
     /// 千川控制台入口（计划列表要带 aavid，这里只给控制台首页）。
     static let consoleURL = "https://qianchuan.jinritemai.com"

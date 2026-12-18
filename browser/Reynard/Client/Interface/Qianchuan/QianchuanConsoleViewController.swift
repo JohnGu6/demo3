@@ -2,24 +2,46 @@
 //  QianchuanConsoleViewController.swift
 //  Reynard
 //
-//  千川 · 接口控制台。
+//  千川 · 接口页：捕获当前页面、接口自检、模板重放、导出。
 //  网页上每一次 /ad/api/ 请求都会被扩展存成模板（带签名 URL + 请求体），
-//  这里把模板列出来，点进去改参数再发一次 —— 网页能做的动作都能重放，
-//  覆盖启停、出价、投放时间、地域、关键词、否定词、素材、全域推广这些没有单独做入口的接口。
+//  这里既能把模板导出来，也能当场验证"这个接口现在到底能不能请求出去"。
 //
 
 import UIKit
 import GeckoView
 
 final class QianchuanConsoleViewController: UIViewController {
+    private enum Row {
+        case action(title: String, subtitle: String)
+        case info(title: String, value: String)
+        case check(QianchuanCheckRow)
+        case template(QianchuanTemplate)
+        case placeholder(String)
+    }
+
+    private struct Section {
+        let title: String?
+        let rows: [Row]
+    }
+
     private weak var session: GeckoSession?
     private let controller = QianchuanController.shared
 
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
-    private let footerLabel = UILabel()
     private var items: [QianchuanTemplate] = []
-    private var errorText: String?
-    private var loading = false
+    private var checks: [QianchuanCheckRow] = []
+    private var sections: [Section] = []
+    private var captureText = ""
+    private var exportedText: String?
+    private var busy = false
+    private var loadError: String?
+    private var autoRan = false
+
+    private let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter
+    }()
 
     init(session: GeckoSession?) {
         self.session = session
@@ -31,23 +53,23 @@ final class QianchuanConsoleViewController: UIViewController {
         fatalError("init(coder:) has not been implemented")
     }
 
+    // MARK: - 生命周期
+
     override func viewDidLoad() {
         super.viewDidLoad()
 
         title = "接口"
         view.backgroundColor = .systemGroupedBackground
-        navigationItem.rightBarButtonItem = UIBarButtonItem(
-            title: "刷新",
-            style: .plain,
-            target: self,
-            action: #selector(reload)
-        )
+        navigationItem.rightBarButtonItems = [
+            UIBarButtonItem(title: "自检", style: .plain, target: self, action: #selector(runCheck)),
+            UIBarButtonItem(title: "导出", style: .plain, target: self, action: #selector(exportAll)),
+        ]
 
         tableView.translatesAutoresizingMaskIntoConstraints = false
         tableView.dataSource = self
         tableView.delegate = self
         tableView.rowHeight = UITableView.automaticDimension
-        tableView.estimatedRowHeight = 64
+        tableView.estimatedRowHeight = 60
         view.addSubview(tableView)
         NSLayoutConstraint.activate([
             tableView.topAnchor.constraint(equalTo: view.topAnchor),
@@ -57,76 +79,283 @@ final class QianchuanConsoleViewController: UIViewController {
         ])
 
         controller.onTemplates = { [weak self] items, error in
-            guard let self else { return }
-            self.loading = false
+            guard let self = self else { return }
             self.items = items
-            self.errorText = error
-            self.tableView.reloadData()
+            self.loadError = error
+            self.busy = false
+            self.rebuild()
+        }
+        controller.onCheck = { [weak self] rows, error in
+            guard let self = self else { return }
+            self.busy = false
+            self.checks = rows
+            if let error = error { self.loadError = error }
+            self.rebuild()
+        }
+        controller.onCapture = { [weak self] text, ok in
+            guard let self = self else { return }
+            self.busy = false
+            self.captureText = text
+            if !ok { self.loadError = text }
+            self.rebuild()
+        }
+        controller.onExport = { [weak self] text, error in
+            guard let self = self else { return }
+            self.busy = false
+            if let text = text {
+                self.exportedText = text
+                UIPasteboard.general.string = text
+                self.share(text: text)
+            } else {
+                self.loadError = error ?? "导出失败"
+            }
+            self.rebuild()
         }
 
-        reload()
+        rebuild()
+        refresh()
     }
 
-    @objc private func reload() {
-        guard !loading else { return }
-        loading = true
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !autoRan else { return }
+        autoRan = true
+        // 进页面就自动体检一次：页面通道、签名、详情、日志、GET 模板能不能请求出去
         if controller.isConnected(session) {
-            controller.loadTemplates(for: session)
-        } else {
-            loading = false
-            errorText = controller.extensionStatus
-            tableView.reloadData()
+            busy = true
+            rebuild()
+            controller.runCheck(for: session)
         }
     }
 
-    private func timeText(_ date: Date?) -> String {
-        guard let date else { return "" }
-        return QianchuanSnapshot.clock.string(from: date)
+    // MARK: - 操作
+
+    private func refresh() {
+        guard !busy else { return }
+        guard controller.isConnected(session) else {
+            loadError = controller.extensionStatus
+            rebuild()
+            return
+        }
+        busy = true
+        rebuild()
+        controller.loadTemplates(for: session)
+    }
+
+    @objc private func runCheck() {
+        guard controller.isConnected(session) else {
+            loadError = controller.extensionStatus
+            rebuild()
+            return
+        }
+        busy = true
+        rebuild()
+        controller.runCheck(for: session)
+    }
+
+    private func capture(reload: Bool) {
+        guard controller.isConnected(session) else {
+            loadError = controller.extensionStatus
+            rebuild()
+            return
+        }
+        busy = true
+        rebuild()
+        controller.capturePage(for: session, reload: reload)
+    }
+
+    @objc private func exportAll() {
+        guard controller.isConnected(session) else {
+            loadError = controller.extensionStatus
+            rebuild()
+            return
+        }
+        if let text = exportedText {
+            UIPasteboard.general.string = text
+            share(text: text)
+            return
+        }
+        busy = true
+        rebuild()
+        controller.exportApis(for: session)
+    }
+
+    private func share(text: String) {
+        let name = "qianchuan-apis-" + Self.stamp() + ".json"
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+        do {
+            try text.write(to: url, atomically: true, encoding: .utf8)
+        } catch {
+            showToast("文件写不出来，已复制到剪贴板")
+            return
+        }
+        let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        if let popover = sheet.popoverPresentationController {
+            popover.barButtonItem = navigationItem.rightBarButtonItems?.first
+        }
+        present(sheet, animated: true)
+    }
+
+    private static func stamp() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MMdd-HHmm"
+        return formatter.string(from: Date())
+    }
+
+    private func showToast(_ message: String) {
+        let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+        present(alert, animated: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            alert.dismiss(animated: true)
+        }
+    }
+
+    // MARK: - 渲染
+
+    private func rebuild() {
+        var sections: [Section] = []
+
+        var pageRows: [Row] = [
+            .action(title: "捕获当前页面接口", subtitle: "读一遍页面地址、aavid 和已抓到的接口数"),
+            .action(title: "刷新页面重抓", subtitle: "刷新后页面会把自己的请求重新发一遍"),
+        ]
+        if !captureText.isEmpty {
+            pageRows.append(.placeholder(captureText))
+        }
+        if busy {
+            pageRows.append(.placeholder("处理中…"))
+        }
+        sections.append(Section(title: "当前页面", rows: pageRows))
+
+        var checkRows: [Row] = []
+        if checks.isEmpty {
+            checkRows.append(.action(title: "立即自检", subtitle: "只读接口真发一次，写接口不试跑"))
+        } else {
+            checkRows.append(contentsOf: checks.map { Row.check($0) })
+        }
+        sections.append(Section(title: "自检", rows: checkRows))
+
+        var apiRows: [Row] = []
+        if let loadError = loadError {
+            apiRows.append(.placeholder(loadError))
+        }
+        if items.isEmpty {
+            apiRows.append(.placeholder("还没有捕获到接口：在千川页面点一次对应功能（计划列表、报表、编辑…），这里会自动出现。"))
+        } else {
+            apiRows.append(contentsOf: items.map { Row.template($0) })
+        }
+        sections.append(Section(title: "捕获到的接口 · \(items.count)", rows: apiRows))
+
+        self.sections = sections
+        tableView.reloadData()
     }
 }
 
 // MARK: - 列表
 
 extension QianchuanConsoleViewController: UITableViewDataSource, UITableViewDelegate {
-    func numberOfSections(in tableView: UITableView) -> Int { 1 }
+    func numberOfSections(in tableView: UITableView) -> Int {
+        sections.count
+    }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        items.count
+        sections[section].rows.count
     }
 
     func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        if let message = errorText {
-            return message
-        }
-        if items.isEmpty {
-            return loading ? "读取中…" : "还没有捕获到接口"
-        }
-        return "捕获到的接口 · \(items.count)"
+        sections[section].title
     }
 
     func tableView(_ tableView: UITableView, titleForFooterInSection section: Int) -> String? {
-        "网页上点过的动作都会出现在这里（最多 40 条）。点进去改请求体再发一次就是重放：启停、出价、投放时间、地域、关键词、否定词、素材、全域推广都能这样用。没有模板就先回千川页面把那个动作点一次。"
+        section == sections.count - 1
+            ? "点任意一条接口可以改请求体再发一次（重放）。最多保留 40 条，新的在最前。"
+            : nil
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: "api")
-            ?? UITableViewCell(style: .subtitle, reuseIdentifier: "api")
-        let item = items[indexPath.row]
-        let name = String(item.path.split(separator: "/").last ?? "")
-        cell.textLabel?.text = name
-        cell.textLabel?.font = .preferredFont(forTextStyle: .subheadline)
-        cell.detailTextLabel?.text = item.method + " · " + timeText(item.at) + "\n" + item.path
-        cell.detailTextLabel?.font = .preferredFont(forTextStyle: .caption1)
-        cell.detailTextLabel?.textColor = .secondaryLabel
-        cell.detailTextLabel?.numberOfLines = 3
-        cell.accessoryType = .disclosureIndicator
-        return cell
+        let row = sections[indexPath.section].rows[indexPath.row]
+        switch row {
+        case let .action(title, subtitle):
+            let cell = subtitleCell("action")
+            cell.textLabel?.text = title
+            cell.textLabel?.textColor = .label
+            cell.detailTextLabel?.text = subtitle
+            cell.selectionStyle = .default
+            return cell
+
+        case let .info(title, value):
+            let cell = tableView.dequeueReusableCell(withIdentifier: "info")
+                ?? UITableViewCell(style: .value1, reuseIdentifier: "info")
+            cell.textLabel?.text = title
+            cell.detailTextLabel?.text = value
+            cell.detailTextLabel?.textColor = .secondaryLabel
+            cell.selectionStyle = .none
+            return cell
+
+        case let .check(item):
+            let cell = subtitleCell("check")
+            cell.textLabel?.text = (item.ok ? "✅ " : "❌ ") + item.label
+            cell.textLabel?.textColor = item.ok ? .label : .systemRed
+            cell.detailTextLabel?.text = item.ms > 0 ? item.detail + " · \(item.ms)ms" : item.detail
+            cell.selectionStyle = .none
+            return cell
+
+        case let .template(item):
+            let cell = subtitleCell("api")
+            let name = String(item.path.split(separator: "/").last ?? "")
+            cell.textLabel?.text = name
+            cell.textLabel?.textColor = .label
+            cell.detailTextLabel?.text = item.method + " · " + timeText(item.at) + "\n" + item.path
+            cell.selectionStyle = .default
+            cell.accessoryType = .disclosureIndicator
+            return cell
+
+        case let .placeholder(text):
+            let cell = subtitleCell("placeholder")
+            cell.textLabel?.text = text
+            cell.textLabel?.numberOfLines = 0
+            cell.textLabel?.textColor = .secondaryLabel
+            cell.detailTextLabel?.text = nil
+            cell.selectionStyle = .none
+            cell.accessoryType = .none
+            return cell
+        }
     }
 
     func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
         tableView.deselectRow(at: indexPath, animated: true)
-        let editor = QianchuanApiEditorViewController(session: session, template: items[indexPath.row])
-        navigationController?.pushViewController(editor, animated: true)
+        let row = sections[indexPath.section].rows[indexPath.row]
+        switch row {
+        case let .action(title, _):
+            if title.contains("刷新") {
+                capture(reload: true)
+            } else if title.contains("自检") {
+                runCheck()
+            } else {
+                capture(reload: false)
+            }
+        case let .template(item):
+            let editor = QianchuanApiEditorViewController(session: session, template: item)
+            navigationController?.pushViewController(editor, animated: true)
+        default:
+            break
+        }
+    }
+
+    private func timeText(_ date: Date?) -> String {
+        guard let date else { return "" }
+        return clock.string(from: date)
+    }
+
+    private func subtitleCell(_ identifier: String) -> UITableViewCell {
+        let cell = tableView.dequeueReusableCell(withIdentifier: identifier)
+            ?? UITableViewCell(style: .subtitle, reuseIdentifier: identifier)
+        cell.textLabel?.font = .preferredFont(forTextStyle: .subheadline)
+        cell.detailTextLabel?.font = .preferredFont(forTextStyle: .caption1)
+        cell.detailTextLabel?.textColor = .secondaryLabel
+        cell.detailTextLabel?.numberOfLines = 3
+        cell.accessoryType = .none
+        return cell
     }
 }
 
@@ -215,7 +444,7 @@ final class QianchuanApiEditorViewController: UIViewController {
         ])
 
         controller.onApiResult = { [weak self] ok, text in
-            guard let self else { return }
+            guard let self = self else { return }
             self.sending = false
             self.sendButton.isEnabled = true
             self.sendButton.alpha = 1
@@ -239,7 +468,7 @@ final class QianchuanApiEditorViewController: UIViewController {
     @objc private func askReplaceId() {
         let alert = UIAlertController(
             title: "把模板里的旧 ID 换成新 ID",
-            message: "上一次抓到的请求体里通常写死了计划/商品 ID。填进来就能一条条换着用。",
+            message: "抓到的请求体里通常写死了计划/商品 ID，填进来就能一条条换着用。",
             preferredStyle: .alert
         )
         alert.addTextField { field in
@@ -252,7 +481,7 @@ final class QianchuanApiEditorViewController: UIViewController {
         }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
         alert.addAction(UIAlertAction(title: "替换", style: .default) { [weak self] _ in
-            guard let self else { return }
+            guard let self = self else { return }
             let old = (alert.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespaces)
             let fresh = (alert.textFields?.last?.text ?? "").trimmingCharacters(in: .whitespaces)
             if old.isEmpty || fresh.isEmpty {

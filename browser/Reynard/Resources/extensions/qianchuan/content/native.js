@@ -31,7 +31,12 @@
     update: 'plan:update',
     delete: 'plan:delete',
     apiList: 'api:list',
-    apiRun: 'api:run'
+    apiRun: 'api:run',
+    logsList: 'logs:list',
+    logsClear: 'logs:clear',
+    capturePage: 'capture:page',
+    exportApis: 'api:export',
+    runCheck: 'check:run'
   };
 
   function forward(msg) {
@@ -93,12 +98,22 @@
     port.onDisconnect.addListener(function () {
       port = null;
     });
+    try {
+      api.runtime.sendMessage({ type: 'log', level: 'info', tag: 'port', text: '原生面板已连上扩展' });
+    } catch (error) {
+      /* 后台不在就算了 */
+    }
     return port;
   }
 
   // 后台的翻页进度，顺手转给原生面板
   api.runtime.onMessage.addListener(function (msg) {
-    if (!msg || msg.type !== 'progress') return undefined;
+    if (!msg || !msg.type) return undefined;
+    if (msg.type === 'log') {
+      if (port) send({ type: 'log', row: msg.row || null });
+      return undefined;
+    }
+    if (msg.type !== 'progress') return undefined;
     if (!port) return undefined;
     send({ type: 'progress', progress: msg.progress || null });
     return undefined;

@@ -63,6 +63,9 @@ const DETAIL = {
 let current = JSON.parse(JSON.stringify(DETAIL));
 
 function fakePage(msg) {
+  if (msg.cmd === 'ping') {
+    return { ok: true, href: ORIGIN_URL, title: '千川-计划' };
+  }
   const url = String(msg.url || '');
   if (url.includes('ad-detail-plus')) {
     return {
@@ -95,6 +98,14 @@ function fakePage(msg) {
   if (url.includes('batch_update_operation')) {
     current.adDeliveryName = '已删除';
     return { ok: true, http: 200, json: { status_code: 0, data: { results: [{ flag: true }] } }, text: '{}' };
+  }
+  if (url.includes('list-required')) {
+    return {
+      ok: true,
+      http: 200,
+      json: { status_code: 0, data: { adInfos: [{ id: '7001', name: '测试计划' }], pagination: { totalNum: 1 } } },
+      text: '{}'
+    };
   }
   if (url.includes('get_opt_log')) {
     return {
@@ -198,6 +209,46 @@ function ok(name) {
   assert.strictEqual(runReq.url, '/ad/api/pmc/v1/uni-promotion/ad/pause?aavid=1234567890');
   assert.strictEqual(runReq.body, '{"objects":[{"objectID":"7002"}]}');
   ok('模板重放：沿用捕获到的 URL，请求体用编辑后的');
+
+  // 日志：写一条 → 读回来 → 清空
+  const logReply = await send({ type: 'log', level: 'warn', tag: 'test', text: '手工写一条' });
+  assert.strictEqual(logReply, undefined);
+  const logList = await send({ type: 'logs:list' });
+  assert.strictEqual(logList.ok, true, JSON.stringify(logList));
+  assert.ok(logList.rows.length > 0, '日志页应该有内容');
+  assert.ok(logList.rows.some((r) => r.text === '手工写一条' && r.level === 'warn'));
+  ok('日志：写入后能在 logs:list 读到');
+
+  // 捕获当前页面：读地址 + aavid + 已捕获数量
+  const cap = await send({ type: 'capture:page', reload: false });
+  assert.strictEqual(cap.ok, true, JSON.stringify(cap));
+  assert.strictEqual(cap.aavid, '1234567890');
+  assert.ok(cap.href.includes('qianchuan.jinritemai.com'));
+  assert.ok(cap.count >= 1);
+  assert.match(cap.text, /已捕获接口/);
+  ok('捕获当前页面：报地址 / aavid / 接口数');
+
+  // 导出：payload 带 version / count / items
+  const exp = await send({ type: 'api:export' });
+  assert.strictEqual(exp.ok, true, JSON.stringify(exp));
+  assert.ok(exp.payload.count >= 1);
+  assert.ok(Array.isArray(exp.payload.items));
+  assert.ok(exp.payload.items.every((it) => it.path && 'method' in it));
+  ok('导出：整包 payload 带 path/method/url/body');
+
+  // 自检：只读接口真发一次，写接口只报数
+  storage['qc.capture'] = { url: '/ad/api/pmc/v1/uni-promotion/ad/list-required?aavid=1234567890', body: '{"page":1}', method: 'POST', at: Date.now(), tabId: 7, from: 'page' };
+  storage['qc.result'] = { plans: [{ id: '7001', name: '测试计划' }] };
+  vm.runInContext('capture = null;', sandbox);
+  const check = await send({ type: 'check:run' });
+  assert.strictEqual(check.ok, true, JSON.stringify(check));
+  const keys = check.rows.map((r) => r.key);
+  assert.ok(keys.includes('page') && keys.includes('capture') && keys.includes('list'), keys.join(','));
+  assert.ok(keys.includes('detail') && keys.includes('logs'), keys.join(','));
+  const pageRow = check.rows.find((r) => r.key === 'page');
+  assert.strictEqual(pageRow.ok, true, JSON.stringify(pageRow));
+  assert.ok(check.rows.some((r) => r.key === 'tpl:post'), '写接口要单独报个数');
+  ok('自检：页面/签名/列表/详情/日志 + 写接口只报数');
 
   console.log('\n' + passed + ' 组用例全部通过');
 })().catch((error) => {

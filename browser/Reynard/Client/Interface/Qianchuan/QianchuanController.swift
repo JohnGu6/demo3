@@ -128,6 +128,25 @@ struct QianchuanLogRow {
     let detail: String
 }
 
+/// 一条运行日志（手机上没法看 Xcode 控制台，日志页直接读这个）。
+struct QianchuanLogEntry {
+    let at: Date?
+    let level: String
+    let tag: String
+    let text: String
+
+    var isProblem: Bool { level == "error" || level == "warn" }
+}
+
+/// 接口自检的一行结果。
+struct QianchuanCheckRow {
+    let key: String
+    let label: String
+    let ok: Bool
+    let detail: String
+    let ms: Int
+}
+
 /// 捕获到的接口模板（每次 /ad/api/ 请求都会存一份，控制台里用来重放）。
 struct QianchuanTemplate {
     let path: String
@@ -254,6 +273,51 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
         port.postMessage(["action": "apiList"])
     }
 
+    // MARK: - 日志 / 捕获 / 导出 / 自检
+
+    /// 最新在前，最多 400 条（扩展侧截断）。
+    private(set) var logs: [QianchuanLogEntry] = []
+    var onLog: ((QianchuanLogEntry) -> Void)?
+    var onLogsLoaded: (([QianchuanLogEntry], String?) -> Void)?
+    var onCheck: (([QianchuanCheckRow], String?) -> Void)?
+    var onCapture: ((String, Bool) -> Void)?
+    var onExport: ((String, String?) -> Void)?
+
+    func loadLogs(for session: GeckoSession?) {
+        guard let port = port(for: session) else {
+            onLogsLoaded?([], "面板和页面之间还没建立通道")
+            return
+        }
+        port.postMessage(["action": "logsList"])
+    }
+
+    func clearLogs(for session: GeckoSession?) {
+        guard let port = port(for: session) else { return }
+        logs = []
+        port.postMessage(["action": "logsClear"])
+    }
+
+    func capturePage(for session: GeckoSession?, reload: Bool) {
+        guard let port = port(for: session) else { return }
+        port.postMessage(["action": "capturePage", "args": ["reload": reload]])
+    }
+
+    func exportApis(for session: GeckoSession?) {
+        guard let port = port(for: session) else {
+            onExport?(nil, "面板和页面之间还没建立通道")
+            return
+        }
+        port.postMessage(["action": "exportApis"])
+    }
+
+    func runCheck(for session: GeckoSession?) {
+        guard let port = port(for: session) else {
+            onCheck?([], "面板和页面之间还没建立通道")
+            return
+        }
+        port.postMessage(["action": "runCheck"])
+    }
+
     func runApi(for session: GeckoSession?, path: String, method: String, body: String) {
         guard let port = port(for: session) else { return }
         port.postMessage([
@@ -324,6 +388,16 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
             }
             notify()
 
+        case "log":
+            if let row = Self.object(payload["row"]) {
+                let entry = Self.logEntry(row)
+                logs.insert(entry, at: 0)
+                if logs.count > 400 {
+                    logs.removeLast(logs.count - 400)
+                }
+                onLog?(entry)
+            }
+
         case "reply":
             handleReply(payload)
             notify()
@@ -371,6 +445,28 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
             let text = (data?["text"] as? String) ?? error
             onApiResult?(ok, text)
 
+        case "logsList":
+            let rows = Self.logList(data?["rows"])
+            logs = rows
+            onLogsLoaded?(rows, ok ? nil : error)
+
+        case "logsClear":
+            logs = []
+            onLogsLoaded?([], ok ? nil : error)
+
+        case "capturePage":
+            onCapture?((data?["text"] as? String) ?? error, ok)
+
+        case "exportApis":
+            if ok, let payload = Self.object(data?["payload"]) {
+                onExport?(Self.jsonText(payload), nil)
+            } else {
+                onExport?(nil, error.isEmpty ? "导出失败" : error)
+            }
+
+        case "runCheck":
+            onCheck?(Self.checkRows(data?["rows"]), ok ? nil : error)
+
         default:
             break
         }
@@ -401,6 +497,45 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
                 detail: row["detail"] as? String ?? ""
             )
         }
+    }
+
+    private static func logEntry(_ row: [String: Any]) -> QianchuanLogEntry {
+        QianchuanLogEntry(
+            at: date(row["at"]),
+            level: row["level"] as? String ?? "info",
+            tag: row["tag"] as? String ?? "",
+            text: row["text"] as? String ?? ""
+        )
+    }
+
+    private static func logList(_ any: Any?) -> [QianchuanLogEntry] {
+        guard let rows = array(any) else { return [] }
+        return rows.compactMap { item in
+            object(item).map(logEntry)
+        }
+    }
+
+    private static func checkRows(_ any: Any?) -> [QianchuanCheckRow] {
+        guard let rows = array(any) else { return [] }
+        return rows.compactMap { item in
+            guard let row = object(item) else { return nil }
+            return QianchuanCheckRow(
+                key: row["key"] as? String ?? "",
+                label: row["label"] as? String ?? "",
+                ok: bool(row["ok"]) ?? false,
+                detail: row["detail"] as? String ?? "",
+                ms: int(row["ms"]) ?? 0
+            )
+        }
+    }
+
+    private static func jsonText(_ payload: [String: Any]) -> String {
+        guard JSONSerialization.isValidJSONObject(payload),
+              let data = try? JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return text
     }
 
     private static func templates(_ any: Any?) -> [QianchuanTemplate] {

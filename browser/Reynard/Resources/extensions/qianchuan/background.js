@@ -13,6 +13,7 @@ const K_CAPTURE = 'qc.capture';
 const K_RESULT = 'qc.result';
 const K_SETTINGS = 'qc.settings';
 const K_APIS = 'qc.apis';
+const K_LOGS = 'qc.logs';
 const DEFAULT_SETTINGS = { days: 1, bidType: null, sort: 'spend', targetRoi: 2, overlay: true };
 const ORIGIN = '*://qianchuan.jinritemai.com/*';
 const PAGE_SIZE = 100;
@@ -21,6 +22,46 @@ const MAX_PAGES = 20;
 let capture = null;
 let running = false;
 let progress = null;
+
+/* ---------------------------------------------------------------- 日志
+ * 手机上没法看 Xcode 控制台，所以把关键动作都记在扩展里：
+ * 捕获到哪个接口、重放有没有成功、写操作回执对不对得上、端口连没连上。
+ * 面板的「日志」页直接读这份，出问题复制出来就能定位。
+ */
+
+const MAX_LOGS = 400;
+let logs = null;
+let logFlushTimer = null;
+
+async function loadLogs() {
+  if (logs) return logs;
+  const stored = await api.storage.local.get(K_LOGS);
+  logs = Array.isArray(stored[K_LOGS]) ? stored[K_LOGS] : [];
+  return logs;
+}
+
+function flushLogs() {
+  logFlushTimer = null;
+  const snapshot = logs || [];
+  api.storage.local.set({ [K_LOGS]: snapshot.slice(0, MAX_LOGS) }).catch(() => {});
+}
+
+function log(level, tag, text) {
+  const row = {
+    at: Date.now(),
+    level: String(level || 'info'),
+    tag: String(tag || ''),
+    text: String(text === undefined || text === null ? '' : text).slice(0, 800)
+  };
+  if (!logs) logs = [];
+  logs.unshift(row);
+  while (logs.length > MAX_LOGS) logs.pop();
+  post({ type: 'log', row });
+  if (!logFlushTimer) {
+    logFlushTimer = setTimeout(flushLogs, 800);
+  }
+  return row;
+}
 
 function post(msg, tabId) {
   try {
@@ -110,6 +151,7 @@ async function rememberApi(url, body, method) {
   while (list.length > 40) list.pop();
   apiCache = list;
   await api.storage.local.set({ [K_APIS]: list });
+  if (index < 0) log('info', 'api', '捕获接口 ' + verb + ' ' + path);
   post({ type: 'apis', count: list.length });
 }
 
@@ -136,6 +178,7 @@ api.webRequest.onBeforeRequest.addListener(
       tabId: details.tabId
     };
     api.storage.local.set({ [K_CAPTURE]: capture });
+    log('info', 'capture', '计划列表请求已捕获（' + body.length + ' 字节）');
     post({ type: 'capture', at: capture.at }, details.tabId);
     return undefined;
   },
@@ -220,6 +263,7 @@ async function runQuery(options) {
       });
       const data = await replayPage(tab.id, cap.url, body);
       pages.push(data);
+      log('debug', 'query', '第 ' + page + ' 页返回 ' + (Array.isArray(data.adInfos) ? data.adInfos.length : 0) + ' 条');
       const infos = Array.isArray(data.adInfos) ? data.adInfos : [];
       progress = {
         page,
@@ -297,6 +341,7 @@ async function fetchJson(tabId, url, method, body) {
 }
 
 async function fetchPlanDetail(tabId, aavid, id) {
+  log('info', 'detail', '读计划详情 ' + id);
   const url = QC.PATHS.detail + '?adid=' + encodeURIComponent(id) + '&aavid=' + encodeURIComponent(aavid);
   const payload = await fetchJson(tabId, url, 'GET');
   const detail = payload.data && payload.data.adDetailInfo ? payload.data.adDetailInfo : null;
@@ -329,8 +374,10 @@ async function updateRoi(tabId, aavid, updates) {
     const state = flags[id] === true ? '成功' : missing.indexOf(id) >= 0 ? '无回执' : '失败';
     return id + ' ' + state + (errors[id] ? '（' + errors[id] + '）' : '');
   });
+  const passed = failed.length === 0 && missing.length === 0;
+  log(passed ? 'info' : 'error', 'roi', '改 ROI ' + ids.length + ' 条：' + lines.join('；'));
   return {
-    ok: failed.length === 0 && missing.length === 0,
+    ok: passed,
     flags,
     errors,
     text: lines.join('\n')
@@ -362,6 +409,7 @@ async function updatePlan(tabId, aavid, id, changes) {
     const want = String(changes.name).trim();
     if (after.name !== want) problems.push('名称回读「' + after.name + '」，和目标「' + want + '」不一致');
   }
+  log(problems.length === 0 ? 'info' : 'error', 'update', '改参数 ' + id + '：' + (problems.length ? problems.join('；') : '回读一致'));
   return {
     ok: problems.length === 0,
     text: [
@@ -392,6 +440,7 @@ async function deletePlans(tabId, aavid, ids) {
       lines.push(id + ' 回读失败：' + errorText(error));
     }
   }
+  log(ok ? 'info' : 'error', 'delete', '删除 ' + ids.join(',') + '：' + lines.join('；'));
   return { ok, text: '提交删除 ' + ids.length + ' 条\n' + lines.join('\n') };
 }
 
@@ -399,7 +448,9 @@ async function loadPlanLogs(tabId, aavid, id, days) {
   const params = QC.logQuery(id, aavid, days);
   const query = Object.keys(params).map((key) => encodeURIComponent(key) + '=' + encodeURIComponent(params[key])).join('&');
   const payload = await fetchJson(tabId, QC.PATHS.logs + '?' + query, 'GET');
-  return QC.logRows(payload.data || {});
+  const rows = QC.logRows(payload.data || {});
+  log('info', 'logs', '计划 ' + id + ' 操作日志 ' + rows.length + ' 条');
+  return rows;
 }
 
 /** 模板重放：拿上一次抓到的请求体，改完再发，用于网页上能点、但没做专门入口的动作。 */
@@ -417,11 +468,166 @@ async function runApi(tabId, aavid, request) {
     body = method === 'GET' ? undefined : template && template.body;
   }
   const reply = await pageFetch(tabId, { url, method, body });
+  log(
+    reply.ok ? 'info' : 'error',
+    'api',
+    method + ' ' + path + ' → HTTP ' + (reply.http || 0) + (reply.ok ? '' : ' ' + (reply.error || ''))
+  );
   return {
     ok: !!reply.ok,
     http: reply.http || 0,
     text: String(reply.text || reply.error || '').slice(0, 20000)
   };
+}
+
+/* ---------------------------------------------------------------- 捕获当前页面 / 导出 */
+
+async function pageInfo(tabId) {
+  try {
+    const probe = await api.tabs.sendMessage(tabId, { cmd: 'ping' });
+    if (probe && probe.ok) {
+      return { href: String(probe.href || ''), title: String(probe.title || '') };
+    }
+  } catch (error) {
+    /* 页面还没加载助手脚本 */
+  }
+  return { href: '', title: '' };
+}
+
+/** 捕获当前千川页面：确认页面通不通、刷新让它重发请求、报已抓到的接口数。 */
+async function capturePage(tabId, aavid, reload) {
+  const info = await pageInfo(tabId);
+  if (reload) {
+    if (api.tabs.reload) {
+      await api.tabs.reload(tabId);
+    }
+    log('info', 'capture', '已刷新当前页面，等它自己把接口重新发一遍');
+  }
+  const list = await loadApis();
+  const text =
+    '当前页面 ' + (info.href || '(读不到地址)') +
+    ' · aavid ' + (aavid || '无') +
+    ' · 已捕获接口 ' + list.length + ' 个';
+  log(list.length ? 'info' : 'warn', 'capture', text);
+  return {
+    href: info.href,
+    title: info.title,
+    aavid: aavid || '',
+    count: list.length,
+    reloaded: !!reload,
+    text
+  };
+}
+
+/** 导出全部接口模板（含完整请求体和带签名的 URL）。 */
+async function exportApis() {
+  const list = await loadApis();
+  let version = '';
+  try {
+    if (api.runtime.getManifest) version = String(api.runtime.getManifest().version || '');
+  } catch (error) {
+    version = '';
+  }
+  return {
+    version,
+    exportedAt: Date.now(),
+    count: list.length,
+    items: list.map((item) => ({
+      path: item.path,
+      method: item.method || 'POST',
+      url: item.url,
+      at: item.at || 0,
+      body: item.body || ''
+    }))
+  };
+}
+
+/* ---------------------------------------------------------------- 接口自检
+ * 「这个接口现在到底能不能请求出去」：读接口靠真发一次（只读，安全），
+ * 写接口不自动试跑（会真改数据），只报数量。
+ */
+
+async function firstPlanId() {
+  try {
+    const stored = await api.storage.local.get(K_RESULT);
+    const result = stored[K_RESULT];
+    if (result && Array.isArray(result.plans) && result.plans.length) {
+      return String(result.plans[0].id || '');
+    }
+  } catch (error) {
+    /* 没查过就是空 */
+  }
+  return '';
+}
+
+async function runCheck(tabId, aavid) {
+  const rows = [];
+  const push = (key, label, ok, detail, ms) => {
+    rows.push({ key, label, ok: !!ok, detail: String(detail || ''), ms: ms || 0 });
+  };
+  const timed = async (key, label, fn) => {
+    const started = Date.now();
+    try {
+      const detail = await fn();
+      push(key, label, true, detail || '正常', Date.now() - started);
+    } catch (error) {
+      push(key, label, false, errorText(error), Date.now() - started);
+    }
+  };
+
+  await timed('page', '页面通道', async () => {
+    const info = await pageInfo(tabId);
+    if (!info.href) throw new Error('页面没加载助手脚本：刷新千川页面再试');
+    return info.href;
+  });
+
+  const cap = await cachedCapture();
+  if (!cap) {
+    push('capture', '计划列表签名', false, '还没捕获到 list-required：先在千川点开「计划」列表');
+  } else {
+    push('capture', '计划列表签名', true, '已捕获 · ' + new Date(cap.at).toLocaleTimeString(), 0);
+  }
+
+  let planId = await firstPlanId();
+
+  await timed('list', '计划列表请求', async () => {
+    if (!cap) throw new Error('没有签名模板，发不出去');
+    const body = QC.buildBody(cap.body, { page: 1, pageSize: 1, days: 1, bidType: null });
+    const data = await replayPage(tabId, cap.url, body);
+    const infos = Array.isArray(data.adInfos) ? data.adInfos : [];
+    if (!planId && infos.length) planId = String(infos[0].id || '');
+    return 'HTTP 200 · 返回 ' + infos.length + ' 条';
+  });
+
+  await timed('detail', '计划详情', async () => {
+    if (!planId) throw new Error('没有计划 ID：先查询一次计划列表');
+    const detail = QC.parseDetail(await fetchPlanDetail(tabId, aavid, planId));
+    return detail.name + ' · ' + detail.status;
+  });
+
+  await timed('logs', '操作日志', async () => {
+    if (!planId) throw new Error('没有计划 ID：先查询一次计划列表');
+    const list = await loadPlanLogs(tabId, aavid, planId, 1);
+    return '今天 ' + list.length + ' 条';
+  });
+
+  const templates = await loadApis();
+  const gets = templates.filter((item) => (item.method || 'POST') === 'GET').slice(0, 5);
+  for (const item of gets) {
+    await timed('tpl:' + item.path, 'GET 模板 ' + item.path, async () => {
+      const reply = await runApi(tabId, aavid, { path: item.path, method: 'GET' });
+      if (!reply.ok) throw new Error('HTTP ' + reply.http + ' ' + reply.text.slice(0, 80));
+      return 'HTTP ' + reply.http;
+    });
+  }
+  const posts = templates.filter((item) => (item.method || 'POST') === 'POST');
+  if (posts.length) {
+    push('tpl:post', '写操作模板', true, posts.length + ' 个（不自动试跑，避免真改数据）', 0);
+  }
+
+  const passed = rows.filter((row) => row.ok).length;
+  log(passed === rows.length ? 'info' : 'warn', 'check', '接口自检 ' + passed + '/' + rows.length + ' 通过');
+  return rows;
 }
 
 /* ---------------------------------------------------------------- 消息 */
@@ -536,6 +742,54 @@ api.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     currentTabAndAavid()
       .then(({ tab, aavid }) => runApi(tab.id, aavid, msg.request || {}))
       .then((reply) => sendResponse(reply))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  /* ------------------------------------------------------------ 日志 / 捕获 / 导出 */
+
+  if (msg.type === 'log') {
+    log(msg.level || 'info', msg.tag || 'ui', msg.text || '');
+    return undefined;
+  }
+
+  if (msg.type === 'logs:list') {
+    loadLogs()
+      .then((rows) => sendResponse({ ok: true, rows: rows.slice(0, MAX_LOGS) }))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'logs:clear') {
+    logs = [];
+    if (logFlushTimer) {
+      clearTimeout(logFlushTimer);
+      logFlushTimer = null;
+    }
+    flushLogs();
+    sendResponse({ ok: true });
+    return undefined;
+  }
+
+  if (msg.type === 'capture:page') {
+    currentTabAndAavid()
+      .then(({ tab, aavid }) => capturePage(tab.id, aavid, !!msg.reload))
+      .then((reply) => sendResponse(Object.assign({ ok: true }, reply)))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'check:run') {
+    currentTabAndAavid()
+      .then(({ tab, aavid }) => runCheck(tab.id, aavid))
+      .then((rows) => sendResponse({ ok: true, rows }))
+      .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
+    return true;
+  }
+
+  if (msg.type === 'api:export') {
+    exportApis()
+      .then((payload) => sendResponse({ ok: true, payload }))
       .catch((error) => sendResponse({ ok: false, error: errorText(error) }));
     return true;
   }

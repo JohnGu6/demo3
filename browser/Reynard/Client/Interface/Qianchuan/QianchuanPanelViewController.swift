@@ -68,19 +68,14 @@ final class QianchuanPanelViewController: UIViewController {
             target: self,
             action: #selector(close)
         )
-        let exportItem = UIBarButtonItem(
-            title: "导出",
+        // 右上只留一个入口：导出 / 接口 / 日志 收进同一个 actionSheet（iOS 13 用不了 UIMenu）
+        let menuItem = UIBarButtonItem(
+            title: "更多",
             style: .plain,
             target: self,
-            action: #selector(showExportSheet)
+            action: #selector(showMenu)
         )
-        let consoleItem = UIBarButtonItem(
-            title: "接口",
-            style: .plain,
-            target: self,
-            action: #selector(showConsole)
-        )
-        navigationItem.rightBarButtonItems = [exportItem, consoleItem]
+        navigationItem.rightBarButtonItems = [menuItem]
 
         configureTable()
         configureHeader()
@@ -278,13 +273,19 @@ final class QianchuanPanelViewController: UIViewController {
         return stack
     }
 
-    @objc private func showExportSheet() {
-        let sheet = UIAlertController(title: "导出", message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "复制 CSV", style: .default) { [weak self] _ in
+    @objc private func showMenu() {
+        let sheet = UIAlertController(title: "千川工具", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "复制计划 CSV", style: .default) { [weak self] _ in
             self?.copyCSV()
         })
-        sheet.addAction(UIAlertAction(title: "复制 JSON", style: .default) { [weak self] _ in
+        sheet.addAction(UIAlertAction(title: "复制计划 JSON", style: .default) { [weak self] _ in
             self?.copyJSON()
+        })
+        sheet.addAction(UIAlertAction(title: "接口控制台 · 自检 / 捕获 / 导出", style: .default) { [weak self] _ in
+            self?.showConsole()
+        })
+        sheet.addAction(UIAlertAction(title: "日志", style: .default) { [weak self] _ in
+            self?.showLogs()
         })
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
         if let popover = sheet.popoverPresentationController,
@@ -333,6 +334,11 @@ final class QianchuanPanelViewController: UIViewController {
     @objc private func showConsole() {
         let console = QianchuanConsoleViewController(session: session)
         navigationController?.pushViewController(console, animated: true)
+    }
+
+    @objc private func showLogs() {
+        let logs = QianchuanLogViewController(session: session)
+        navigationController?.pushViewController(logs, animated: true)
     }
 
     @objc private func toggleOnlyRunning() {
