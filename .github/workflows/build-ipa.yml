@@ -306,6 +306,52 @@ jobs:
             grep -E "error:" "$LOG" | sort -u | head -10 || true
           fi
 
+      - name: 用本次的 Xcode 重编 ZIPFoundation
+        run: |
+          set -euo pipefail
+          # ZIPFoundation 是仓库里的预编译产物：一个二进制 .swiftmodule 加一个 .a。
+          # 二进制 swiftmodule 跟编译器版本绑死 —— 缓存里那份是 Xcode 16.4 的 swiftc
+          # 出的，换成 Xcode 26 后 Swift 直接报 "Unable to find module dependency"。
+          # 所以每次都用本次选定的 Xcode 重出一遍，二十秒的事。
+          XC=""
+          for v in 26.3 26.2 26.1.1 26.0.1; do
+            if [ -d "/Applications/Xcode_${v}.app" ]; then
+              XC="/Applications/Xcode_${v}.app/Contents/Developer"
+              break
+            fi
+          done
+          [ -n "${XC}" ] || { echo "::error::镜像里没有 Xcode 26.x"; exit 1; }
+          export DEVELOPER_DIR="${XC}"
+
+          ZIPFOUNDATION_REVISION="e7048f0569f0ba37df26f8357f560b9d25e9a284"
+          OUT="browser/Reynard/ThirdParty/ZIPFoundation"
+          W="$(mktemp -d)"
+          git init -q "${W}"
+          git -C "${W}" fetch -q --depth 1 https://github.com/weichsel/ZIPFoundation.git "${ZIPFOUNDATION_REVISION}"
+          git -C "${W}" checkout -q --detach FETCH_HEAD
+
+          swiftc -version
+          xcrun --sdk iphoneos swiftc \
+            -target "arm64-apple-ios13.0" \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -swift-version 5 -module-name ZIPFoundation \
+            -emit-library -static -emit-module \
+            -emit-module-path "${W}/ZIPFoundation.swiftmodule" \
+            -o "${W}/libZIPFoundation.a" \
+            "${W}"/Sources/ZIPFoundation/*.swift
+
+          mkdir -p "${OUT}"
+          cp "${W}/ZIPFoundation.swiftmodule" "${W}/libZIPFoundation.a" "${OUT}/"
+
+          # 就地验一下这个模块这次真的能被导入，别等 60 秒后 xcodebuild 才发现
+          printf 'import ZIPFoundation\n' > "${W}/probe.swift"
+          xcrun --sdk iphoneos swiftc -typecheck \
+            -target "arm64-apple-ios13.0" \
+            -sdk "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -I "${OUT}" "${W}/probe.swift"
+          echo "ZIPFoundation 重编完成，模块可导入"
+          ls -l "${OUT}"
+
       - name: 编 App（不签名）
         run: |
           set -euo pipefail
