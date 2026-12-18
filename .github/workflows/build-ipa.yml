@@ -63,6 +63,24 @@ jobs:
           print('自检通过：%d 个脚本，没有 $变量 紧跟中文' % len(files))
           PY
 
+      - name: 自检 · 源码是不是这一版
+        run: |
+          set -euo pipefail
+          # 上一轮踩过的坑：仓库只推上去一半（面板和扩展是新版，BlurUIKit 还是旧的），
+          # 结果跑到编译才炸，白等一分钟。这里先把"这一版必须成立的几件事"钉死。
+          fail=0
+          ADDON="browser/Reynard/Client/SessionManagement/Qianchuan/QianchuanAddon.swift"
+          PANEL="browser/Reynard/Client/Interface/Qianchuan/QianchuanPanelViewController.swift"
+          BLUR="browser/Reynard/ThirdParty/BlurUIKit/UIKit/VariableBlurView.swift"
+
+          grep -q "^import GeckoView" "${ADDON}" || { echo "::error::${ADDON} 缺 import GeckoView（旧版）"; fail=1; }
+          grep -q "let existing = cached" "${ADDON}" && { echo "::error::${ADDON} 还是双层可选绑定（旧版）"; fail=1; }
+          grep -q "deinit" "${PANEL}" && { echo "::error::${PANEL} 还有 deinit 访问 @MainActor 属性（旧版）"; fail=1; }
+          grep -q "obsoleted: 1, message:" "${BLUR}" && { echo "::error::${BLUR} 还有 @available(swift, obsoleted:) 注解（旧版）"; fail=1; }
+
+          [ "${fail}" -eq 0 ] || { echo "::error::仓库里的源码和交付包不一致，先整包重新上传再跑"; exit 1; }
+          echo "源码对齐：3 个文件都是这一版"
+
       - name: 计算缓存指纹
         id: fp
         run: |

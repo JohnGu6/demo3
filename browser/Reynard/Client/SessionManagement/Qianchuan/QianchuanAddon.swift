@@ -28,8 +28,9 @@ enum QianchuanAddon {
         }
         installed = true
 
-        if let cached = try? await AddonRuntime.shared.addon(byID: extensionID),
-           let existing = cached {
+        // addon(byID:) 返回 Addon?，try? 在 Swift 5 起会把双层可选压平，
+        // 所以这里直接绑成 Addon，不能再解一次。
+        if let existing = try? await AddonRuntime.shared.addon(byID: extensionID) {
             if !existing.metaData.enabled {
                 _ = try? await AddonRuntime.shared.enable(existing, source: .app)
             }
