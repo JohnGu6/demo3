@@ -150,6 +150,10 @@ jobs:
           grep -q "snapPageSize" "${EXT}/core.js" || { echo "::error::${EXT}/core.js 缺 pageSize 合法值兜底"; fail=1; }
           grep -q "overall_roi_promotion_list_for_product_v2" "${EXT}/core.js" || { echo "::error::${EXT}/core.js 列表 DataSetKey 不对"; fail=1; }
           grep -q "QC.listRequest" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 查询没走直连"; fail=1; }
+          # 0.7.1 起：Gecko 的 fetch 不认相对路径，必须补成绝对 URL
+          grep -q "function absoluteUrl" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 缺相对路径归一化"; fail=1; }
+          grep -q "fetch(absoluteUrl(msg.url)" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 请求没用绝对 URL"; fail=1; }
+          grep -q "捕获的请求体用不了" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 兜底没容错扁平请求体"; fail=1; }
           grep -q "还没捕获到接口 · 先在千川页面点一次" "${CTRL}" && { echo "::error::${CTRL} 还在让用户先去点页面"; fail=1; }
           grep -q "ListAdsModules" "${EXT}/background.js" || { echo "::error::${EXT}/background.js 缺按请求体认列表"; fail=1; }
           grep -q "cmd === 'reload'" "${EXT}/content/replay.js" || { echo "::error::${EXT}/content/replay.js 缺 reload 兜底"; fail=1; }

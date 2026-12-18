@@ -79,11 +79,23 @@
 
   /* ------------------------------------------------------------ 请求重放 */
 
+  /* Gecko 的 fetch 不认相对路径："/ad/api/..." 会直接报「is not a valid URL」，
+   * 所以一律先按当前页面地址补成绝对 URL（同源，cookie / 登录态不变）。 */
+  function absoluteUrl(url) {
+    var text = String(url || '');
+    if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text)) return text;
+    try {
+      return new URL(text, location.href).href;
+    } catch (error) {
+      return text;
+    }
+  }
+
   async function replay(msg) {
     const headers = Object.assign({ 'content-type': 'application/json' }, msg.headers || {});
     let response;
     try {
-      response = await fetch(msg.url, {
+      response = await fetch(absoluteUrl(msg.url), {
         method: 'POST',
         credentials: 'include',
         headers,
@@ -133,7 +145,7 @@
     }
     let response;
     try {
-      response = await fetch(msg.url, init);
+      response = await fetch(absoluteUrl(msg.url), init);
     } catch (error) {
       return {
         ok: false,

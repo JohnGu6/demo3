@@ -345,6 +345,31 @@ function ok(name) {
   browser.tabs.sendMessage = originalFakePage;
   ok('查询：直连失败才退回页面捕获口径');
 
+  // 捕获到的 body 是扁平老体（没有 Params）也不能整条查询炸掉
+  vm.runInContext('capture = null;', sandbox);
+  storage['qc.capture'] = {
+    url: 'https://qianchuan.jinritemai.com/ad/api/pmc/v1/uni-promotion/ad/list-required?aavid=1234567890&msToken=y',
+    body: JSON.stringify({ mar_goal: 1, page: 1, page_size: 10, aavid: '1234567890' }),
+    method: 'POST',
+    at: Date.now(),
+    tabId: 7
+  };
+  vm.runInContext('capture = null; apiCache = null;', sandbox);
+  storage['qc.apis'] = [];
+  let rejectFlat = true;
+  browser.tabs.sendMessage = async (tabId, msg) => {
+    if (rejectFlat && msg.cmd === 'fetch' && String(msg.url || '').includes('list-required')) {
+      rejectFlat = false;
+      return { ok: false, http: 0, text: '', error: '请求发不出去：is not a valid URL.' };
+    }
+    return originalFakePage(tabId, msg);
+  };
+  const flat = await send({ type: 'query', options: { days: 1 } });
+  assert.strictEqual(flat.ok, true, JSON.stringify(flat));
+  assert.ok(flat.result.plans.length >= 1, '扁平体也要能查出来');
+  browser.tabs.sendMessage = originalFakePage;
+  ok('查询：捕获体没有 Params 时改用自拼请求体');
+
   // 路径变了但 body 带 ListAdsModules，也要认成计划列表
   vm.runInContext('capture = null;', sandbox);
   await send({ type: 'captured', url: '/ad/api/pmc/v9/uni-promotion/ad/list?aavid=1234567890', body: LIST_BODY, method: 'POST' });

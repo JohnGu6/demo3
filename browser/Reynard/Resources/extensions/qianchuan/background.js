@@ -372,7 +372,15 @@ async function runQuery(options) {
         }
       }
       if (!direct) {
-        const body = QC.buildBody(source.body, { page, pageSize, days, bidType });
+        // 捕获到的 body 什么形状都有（老接口扁平体、素材列表体都带 list-required 字样），
+        // 拆不开就直接用自己拼的那份 —— 这个接口不带签名也认
+        let body;
+        try {
+          body = QC.buildBody(source.body, { page, pageSize, days, bidType });
+        } catch (shapeError) {
+          log('warn', 'query', '捕获的请求体用不了（' + errorText(shapeError) + '），改用自拼的请求体');
+          body = QC.listRequest(aavid, { page, pageSize, days, bidType }).body;
+        }
         data = await replayPage(tab.id, source.url, body);
       }
       pages.push(data);
@@ -746,7 +754,12 @@ async function runCheck(tabId, aavid) {
       data = payload.data || {};
     } catch (error) {
       if (!cap) throw error;
-      const body = QC.buildBody(cap.body, { page: 1, pageSize: 10, days: 1, bidType: null });
+      let body;
+      try {
+        body = QC.buildBody(cap.body, { page: 1, pageSize: 10, days: 1, bidType: null });
+      } catch (shapeError) {
+        body = QC.listRequest(aavid, { page: 1, pageSize: 10, days: 1, bidType: null }).body;
+      }
       data = await replayPage(tabId, cap.url, body);
     }
     const infos = Array.isArray(data.adInfos) ? data.adInfos : [];
