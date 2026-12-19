@@ -38,9 +38,7 @@
     logsClear: 'logs:clear',
     capturePage: 'capture:page',
     exportApis: 'api:export',
-    runCheck: 'check:run',
-    balance: 'account:balance',
-    stats: 'stats:day'
+    runCheck: 'check:run'
   };
 
   function forward(msg) {

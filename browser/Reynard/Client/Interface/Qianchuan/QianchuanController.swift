@@ -158,11 +158,6 @@ struct QianchuanTemplate {
     let body: String
 }
 
-extension Notification.Name {
-    /// 千川快照/余额/汇总任一更新都会发，页签各自订阅刷新。
-    static let qianchuanDidUpdate = Notification.Name("qianchuanDidUpdate")
-}
-
 final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelegate {
     static let shared = QianchuanController()
 
@@ -223,47 +218,6 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
         notify()
         port.postMessage(["action": "query", "options": options])
         return true
-    }
-
-    // MARK: - 余额 / 汇总
-
-    /// 账户可用余额（元）。
-    private(set) var balance: Double?
-    /// 余额读完（nil 且 error 为空表示接口没给数）。
-    var onBalance: ((Double?, String?) -> Void)?
-    /// 一段时间的消耗 / 净成交。
-    struct QianchuanRangeStat {
-        var start: String = ""
-        var end: String = ""
-        var cost: Double?
-        var gmv: Double?
-    }
-
-    private(set) var dayStat: QianchuanRangeStat?
-    var onDayStat: ((QianchuanRangeStat?, String?) -> Void)?
-
-    func requestBalance(for session: GeckoSession?) {
-        guard let port = port(for: session) else {
-            onBalance?(nil, "面板和页面之间还没建立通道")
-            return
-        }
-        port.postMessage(["action": "balance"])
-    }
-
-    func requestDayStat(for session: GeckoSession?, start: String, end: String) {
-        guard let port = port(for: session) else {
-            onDayStat?(nil, "面板和页面之间还没建立通道")
-            return
-        }
-        port.postMessage(["action": "stats", "args": ["start": start, "end": end]])
-    }
-
-    /// 今天 00:00:00 ~ 23:59:59，给「今日」卡片用。
-    static func todayRange() -> (String, String) {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "yyyy-MM-dd"
-        let day = formatter.string(from: Date())
-        return (day + " 00:00:00", day + " 23:59:59")
     }
 
     // MARK: - 详情 / 写操作 / 模板
@@ -519,26 +473,6 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
                 onExport?(nil, error.isEmpty ? "导出失败" : error)
             }
 
-        case "balance":
-            if ok {
-                let value = Self.number(data?["balance"])
-                balance = value
-                onBalance?(value, nil)
-            } else {
-                onBalance?(nil, error.isEmpty ? "余额读取失败" : error)
-            }
-
-        case "stats":
-            if ok, let row = data.flatMap({ Self.object($0["stats"]) }) {
-                var stat = QianchuanRangeStat()
-                stat.cost = Self.number(row["cost"])
-                stat.gmv = Self.number(row["gmv"])
-                dayStat = stat
-                onDayStat?(stat, nil)
-            } else {
-                onDayStat?(nil, error.isEmpty ? "汇总读取失败" : error)
-            }
-
         case "runCheck":
             onCheck?(Self.checkRows(data?["rows"]), ok ? nil : error)
 
@@ -700,8 +634,6 @@ final class QianchuanController: NSObject, AddonMessageDelegate, AddonPortDelega
 
     private func notify() {
         onUpdate?(snapshot)
-        // 面板只认一个 onUpdate，工作台/数据/监控这些页签靠通知拿同一份数据
-        NotificationCenter.default.post(name: .qianchuanDidUpdate, object: nil)
     }
 
     // MARK: - JS 值转换

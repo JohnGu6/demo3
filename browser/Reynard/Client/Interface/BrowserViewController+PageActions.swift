@@ -73,82 +73,14 @@ extension BrowserViewController {
     
     // MARK: - 千川计划
     
-    /// 千川管家：这个 App 的主界面。
-    /// 面板是铺满整个浏览器视图的子控制器，浏览器（地址栏/标签栏/网页）全在它下面，
-    /// 用户平时看不到浏览器；只有点面板左上角「网页」时才把网页调出来用一下。
+    /// 千川：原生面板，数据由内置扩展通过 native port 回传。
     func showQianchuan() {
-        if let host = qianchuanHost {
-            host.view.isHidden = false
-            qianchuanReturnButton.isHidden = true
-            view.bringSubviewToFront(host.view)
-            view.endEditing(true)
-            return
-        }
-        mountQianchuanPanel()
-    }
-    
-    /// 装上主界面（只装一次，之后靠 isHidden 来回切）。
-    /// 主界面是 QianchuanTabController：工作台 / 计划 / 数据 / 监控 / 我的，
-    /// 浏览器整个被它盖住；只有点「网页」时才把 Reynard 调出来。
-    func mountQianchuanPanel() {
-        guard qianchuanHost == nil else {
-            return
-        }
-        let tabs = QianchuanTabController(session: tabManager.selectedTab?.session)
-        tabs.onRequestWeb = { [weak self] in
-            self?.showQianchuanWebMode()
-        }
-        tabs.view.frame = view.bounds
-        tabs.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        addChild(tabs)
-        view.addSubview(tabs.view)
-        tabs.didMove(toParent: self)
-        qianchuanTabs = tabs
-        qianchuanHost = tabs
-        installQianchuanReturnButton()
-        view.endEditing(true)
-    }
-    
-    /// 「网页」：以管家子页面的形式全屏推出精简网页（登录、扫码、建计划兜底）。
-    /// 不再把管家藏起来露出整套浏览器外壳；关闭网页就回到原来的页签。
-    func showQianchuanWebMode() {
-        if let tabs = qianchuanTabs, tabs.isViewLoaded {
-            tabs.updateSession(tabManager.selectedTab?.session)
-        }
-        let web = QianchuanWebViewController(sessionManager: sessionManager)
-        let presenter: UIViewController = qianchuanTabs ?? self
-        presenter.present(web, animated: true)
-    }
-    
-    /// 网页模式下的「管家」悬浮按钮：不占地址栏，点一下直接盖回主界面
-    func installQianchuanReturnButton() {
-        let button = qianchuanReturnButton
-        guard button.superview == nil else {
-            return
-        }
-        button.setTitle("管家", for: .normal)
-        button.titleLabel?.font = .systemFont(ofSize: 14, weight: .semibold)
-        button.setTitleColor(.white, for: .normal)
-        button.backgroundColor = UIColor(red: 0.87, green: 0.25, blue: 0.25, alpha: 0.94)
-        button.layer.cornerRadius = 20
-        button.layer.cornerCurve = .continuous
-        button.layer.shadowColor = UIColor.black.cgColor
-        button.layer.shadowOpacity = 0.22
-        button.layer.shadowRadius = 8
-        button.layer.shadowOffset = CGSize(width: 0, height: 3)
-        button.contentEdgeInsets = UIEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
-        button.addTarget(self, action: #selector(returnToQianchuan), for: .touchUpInside)
-        button.isHidden = true
-        button.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(button)
-        NSLayoutConstraint.activate([
-            button.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -16),
-            button.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -96)
-        ])
-    }
-    
-    @objc func returnToQianchuan() {
-        showQianchuan()
+        let session = tabManager.selectedTab?.session
+        let panel = QianchuanPanelViewController(session: session)
+        let navigation = UINavigationController(rootViewController: panel)
+        navigation.modalPresentationStyle = .pageSheet
+        
+        present(navigation, animated: true)
     }
     
     // MARK: - Page Zoom

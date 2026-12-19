@@ -6,6 +6,7 @@
 //
 
 import UIKit
+import SwiftUI
 
 class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     var window: UIWindow?
@@ -14,13 +15,17 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options connectionOptions: UIScene.ConnectionOptions) {
         guard let windowScene = (scene as? UIWindowScene) else { return }
         
-        let draggedTabID = connectionOptions.userActivities.lazy.compactMap(\.draggedTabID).first
-        let browserWindow = BrowserWindowManager.shared.connect(windowScene, draggedTabID: draggedTabID)
-        window = browserWindow.window
-        self.browserWindow = browserWindow
-        
-        handleIncomingURLContexts(connectionOptions.urlContexts)
-        Task { await QianchuanAddon.installIfNeeded() }
+        // 千川管家是 App 本体；浏览器不再是入口，GeckoView 只作为引擎组件（见 Butler/ButlerRoot.swift）
+        let window = UIWindow(windowScene: windowScene)
+        window.rootViewController = UIHostingController(rootView: ButlerRoot())
+        window.makeKeyAndVisible()
+        self.window = window
+
+        Task {
+            // 先把内置扩展装好/启用，再让页面加载一次——否则首个页面可能在扩展启用前就注入完了
+            await QianchuanAddon.installIfNeeded()
+            ButlerSession.shared.reloadForLogin()
+        }
     }
     
     func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {

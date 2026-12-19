@@ -353,73 +353,6 @@
     logs: '/ad/api/pmc/v1/ad/get_opt_log'
   };
 
-  /* 账户余额 / 首页汇总：2026-12-18 在真实账户上抓到并直连验证过。
-   * 余额单位是 1/100000 元（和预算同一个量纲）：49209000 → 492.09 元。 */
-  var BALANCE_PATH = '/ad/api/v1/account/finance/get-adv-balance';
-  var STATS_PATH = '/ad/api/data/v1/common/statQuery';
-  var STATS_GFVERSION = '1.0.1.2102';
-  var BALANCE_SCALE = 100000;
-
-  function balanceUrl(aavid) {
-    var account = String(aavid || '').replace(/[^0-9]/g, '');
-    if (!account) throw new Error('缺少账户 ID（aavid）');
-    return BALANCE_PATH + '?aavid=' + encodeURIComponent(account) + '&gfversion=' + STATS_GFVERSION;
-  }
-
-  /** data.balanceInfos["1"].valid 是现金账户可用余额。 */
-  function parseBalance(payload) {
-    var infos = payload && payload.data && payload.data.balanceInfos;
-    if (!infos) return null;
-    var pick = infos['1'] || infos['9'] || infos['10'] || null;
-    if (!pick) return null;
-    var valid = num(pick.valid);
-    if (valid === null) return null;
-    return valid / BALANCE_SCALE;
-  }
-
-  /** 首页「数据概览」用的是同一套 statQuery，不带 Dimensions 就是区间合计。 */
-  function statsRequest(aavid, opts) {
-    opts = opts || {};
-    var account = String(aavid || '').replace(/[^0-9]/g, '');
-    if (!account) throw new Error('缺少账户 ID（aavid）');
-    var range = dataRange(1);
-    var metrics = opts.metrics && opts.metrics.length ? opts.metrics : ['stat_cost'];
-    var body = {
-      StartTime: opts.start || range.StartTime,
-      EndTime: opts.end || range.EndTime,
-      DataSetKey: opts.dataset || 'home_cost_total_prom',
-      Dimensions: opts.dimensions || [],
-      Metrics: metrics,
-      Filters: {
-        ConditionRelationshipType: 1,
-        Conditions: [
-          { Field: 'advertiser_id', Operator: 7, Values: [account] },
-          { Field: 'ecp_app_id', Operator: 7, Values: ['1', '2'] },
-          { Field: 'query_self_data', Operator: 7, Values: ['off'] }
-        ]
-      }
-    };
-    return {
-      url: STATS_PATH + '?aavid=' + encodeURIComponent(account) + '&gfversion=' + STATS_GFVERSION +
-        '&reqFrom=data-summary-overall',
-      body: JSON.stringify(body)
-    };
-  }
-
-  /** data.StatsData.Totals 里每个指标是 {Value, ValueStr}。 */
-  function parseStats(payload) {
-    var totals = payload && payload.data && payload.data.StatsData && payload.data.StatsData.Totals;
-    if (!totals) return { cost: null, gmv: null };
-    function pick(key) {
-      var item = totals[key];
-      if (!item) return null;
-      var value = item.Value;
-      if (value === undefined) value = item.value;
-      return num(value);
-    }
-    return { cost: pick('stat_cost'), gmv: pick('total_pay_order_gmv_for_roi2') };
-  }
-
   var BATCH_ROI_MAX = 10;
   var BUDGET_SCALE = 100000;
   var MIN_BUDGET_DELTA = 100;
@@ -683,12 +616,6 @@
     snapPageSize: snapPageSize,
     listRequest: listRequest,
     PATHS: PATHS,
-    BALANCE_PATH: BALANCE_PATH,
-    STATS_PATH: STATS_PATH,
-    balanceUrl: balanceUrl,
-    parseBalance: parseBalance,
-    statsRequest: statsRequest,
-    parseStats: parseStats,
     BATCH_ROI_MAX: BATCH_ROI_MAX,
     BUDGET_SCALE: BUDGET_SCALE,
     MIN_BUDGET_DELTA: MIN_BUDGET_DELTA,

@@ -199,16 +199,6 @@ final class BrowserViewController: UIViewController {
         NotificationCenter.default.removeObserver(self)
     }
     
-    /// 千川管家面板的宿主（UINavigationController），铺满整个浏览器视图。
-    /// App 的主界面就是它，浏览器连同地址栏/标签栏全部盖在下面，用户看不见。
-    var qianchuanHost: UIViewController?
-    /// 主壳（底部五个页签：工作台/计划/数据/监控/我的）
-    weak var qianchuanTabs: QianchuanTabController?
-    /// 网页模式下右下角的「管家」悬浮按钮：点一下回到主界面
-    let qianchuanReturnButton = UIButton(type: .system)
-    /// 主界面地址：千川投放管理，登录后会自动带上账户参数
-    private let qianchuanHomeURL = "https://qianchuan.jinritemai.com/"
-    
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
@@ -233,15 +223,9 @@ final class BrowserViewController: UIViewController {
             tabManager.createInitialTab(startup)
             self.startup = nil
         }
-        // 首屏直接落在千川：空白首页对投流场景没意义，用户不需要再手输地址
-        if let tab = tabManager.selectedTab, tab.url == nil {
-            tabManager.browse(to: qianchuanHomeURL, in: tab)
-        }
         tabOverview.restoreMode(TabOverview.Mode(tabMode: tabManager.selectedTabMode))
         refreshAddressBar()
         homepageOverlayCoordinator.updatePresentation(animated: false)
-        // 主界面：千川管家直接装上，浏览器被盖在下面 —— 用户开机看到的就是管家，不是浏览器
-        mountQianchuanPanel()
         
         Task { @MainActor [weak self] in
             guard let self else {
@@ -287,25 +271,12 @@ final class BrowserViewController: UIViewController {
                 requestContentKeyboardFocus()
             }
             
-            // tab 真正起来之后把会话交给主壳（主壳常驻，不重建）
-            self.qianchuanTabs?.updateSession(self.tabManager.selectedTab?.session)
-            // 管家面板盖着的时候别去抢地址栏焦点，否则键盘会从面板上面弹出来
-            if self.qianchuanHost?.view.isHidden != false {
-                self.requestHomepageAddressBarFocus()
-            }
+            requestHomepageAddressBarFocus()
         }
     }
     
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        
-        // 管家面板必须永远在最上层：浏览器自己会往 view 上加/换子视图，这里兜一层
-        if let host = qianchuanHost, !host.view.isHidden {
-            view.bringSubviewToFront(host.view)
-        } else if !qianchuanReturnButton.isHidden, qianchuanReturnButton.superview != nil {
-            // 网页模式下同一个道理：回管家的按钮不能被地址栏/提示条盖住
-            view.bringSubviewToFront(qianchuanReturnButton)
-        }
         
         let showsHomepage = tabManager.selectedTab.map(homepageOverlayCoordinator.isHomepageTab) ?? false
         toolbarController.updateLayout(
