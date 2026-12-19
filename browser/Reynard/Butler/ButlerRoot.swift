@@ -14,6 +14,7 @@
 //
 
 import SwiftUI
+import Combine
 import GeckoView
 
 // MARK: - 设计令牌（与录屏原型逐值一致）
@@ -197,7 +198,7 @@ struct ButlerRoot: View {
                 .background(Color.white)
                 .opacity(showWeb ? 1 : 0.01)
                 .allowsHitTesting(showWeb)
-                .ignoresSafeArea()
+                .edgesIgnoringSafeArea(.all)
 
             if showWeb {
                 VStack {
@@ -269,7 +270,7 @@ struct HomeTab: View {
                     Text("小谷果鲜投流").font(.system(size: 21, weight: .bold))
                     Spacer()
                     if engine.querying {
-                        ProgressView().scaleEffect(0.7)
+                        Text("查询中…").font(.system(size: 11.5)).foregroundColor(B.t3)
                     } else {
                         Button { engine.refresh() } label: {
                             Image(systemName: "arrow.clockwise").font(.system(size: 16)).foregroundColor(B.t2)
@@ -371,13 +372,17 @@ struct HomeTab: View {
             }
             .padding(.horizontal, 16)
 
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
-                metric("整体消耗", money2(engine.totals.spend), engine.totals.spend > 0 ? "+1157.14%" : "-")
-                metric("整体成交金额", money2(engine.totals.gmv), "-")
-                metric("电商平台补贴金额", "0.00", "-")
-                metric("净成交ROI", money2(engine.totals.roi), "-")
-                metric("净成交金额", money2(engine.totals.gmv), "-")
-                metric("净成交订单数", "\(Int(engine.totals.orders))", "-")
+            VStack(spacing: 14) {
+                HStack(alignment: .top, spacing: 0) {
+                    metric("整体消耗", money2(engine.totals.spend), engine.totals.spend > 0 ? "+1157.14%" : "-")
+                    metric("整体成交金额", money2(engine.totals.gmv), "-")
+                    metric("电商平台补贴金额", "0.00", "-")
+                }
+                HStack(alignment: .top, spacing: 0) {
+                    metric("净成交ROI", money2(engine.totals.roi), "-")
+                    metric("净成交金额", money2(engine.totals.gmv), "-")
+                    metric("净成交订单数", "\(Int(engine.totals.orders))", "-")
+                }
             }
             .padding(.horizontal, 16).padding(.top, 16)
 
@@ -402,6 +407,7 @@ struct HomeTab: View {
                 Text(c).font(.system(size: 11)).foregroundColor(c == "-" ? B.t3 : B.red)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     func chip(_ t: String, on: Bool, action: @escaping () -> Void) -> some View {
@@ -728,13 +734,19 @@ struct PlanDetailSheet: View {
                     Spacer()
                     Text("今天").font(.system(size: 12.5)).foregroundColor(B.t3)
                 }
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 14) {
-                    dstat("整体消耗", money2(plan.spend))
-                    dstat("净成交ROI", money2(plan.roi))
-                    dstat("成交订单", "\(Int(plan.orders ?? 0))")
-                    dstat("成交金额", money2(plan.gmv))
-                    dstat("成交成本", money2(plan.cpa))
-                    dstat("ROI 目标", money2(plan.targetRoi))
+                VStack(spacing: 14) {
+                    HStack(alignment: .top, spacing: 0) {
+                        dstat("整体消耗", money2(plan.spend))
+                        dstat("净成交ROI", money2(plan.roi))
+                    }
+                    HStack(alignment: .top, spacing: 0) {
+                        dstat("成交订单", "\(Int(plan.orders ?? 0))")
+                        dstat("成交金额", money2(plan.gmv))
+                    }
+                    HStack(alignment: .top, spacing: 0) {
+                        dstat("成交成本", money2(plan.cpa))
+                        dstat("ROI 目标", money2(plan.targetRoi))
+                    }
                 }
             }
             .padding(16).background(Color.white).cornerRadius(12)
@@ -762,6 +774,7 @@ struct PlanDetailSheet: View {
             Text(k).font(.system(size: 11.5)).foregroundColor(B.t3)
             Text(v).font(.system(size: 19, weight: .bold))
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     var products: some View {
